@@ -280,3 +280,13 @@ snapshot_date,rank,path,title,count,uniques
 2026-11-28,8,/danielep71/K-TEMPLATE/blob/main/docs/setup/REPOSITORY_SETUP.md,/blob/main/docs/setup/REPOSITORY_SETUP.md,2,2
 2026-11-28,9,/danielep71/K-TEMPLATE/blob/5c0e22ce43a976449503a8cc3db01c73db797ba5/tools/check_repository.py,/blob/5c0e22ce43a976449503a8cc3db01c73db797ba5/tools/check_repository.py,1,1
 2026-11-28,10,/danielep71/K-TEMPLATE/blob/5c0e22ce43a976449503a8cc3db01c73db797ba5/tools/setup_repository.py,/blob/5c0e22ce43a976449503a8cc3db01c73db797ba5/tools/setup_repository.py,1,1
+2026-11-29,1,/danielep71/K-TEMPLATE,Overview,7,2
+2026-11-29,2,/danielep71/K-TEMPLATE/blob/main/INSTALLATION.md,/blob/main/INSTALLATION.md,2,2
+2026-11-29,3,/danielep71/K-TEMPLATE/blob/main/docs/methodology/README.md,/blob/main/docs/methodology/README.md,2,2
+2026-11-29,4,/danielep71/K-TEMPLATE/blob/main/docs/release/CLOSEOUT.md,/blob/main/docs/release/CLOSEOUT.md,2,2
+2026-11-29,5,/danielep71/K-TEMPLATE/blob/main/docs/release/RELEASE_CERTIFICATION.md,/blob/main/docs/release/RELEASE_CERTIFICATION.md,2,2
+2026-11-29,6,/danielep71/K-TEMPLATE/blob/main/docs/repo_governance/README.md,/blob/main/docs/repo_governance/README.md,2,2
+2026-11-29,7,/danielep71/K-TEMPLATE/blob/main/docs/repo_governance/SETTINGS.md,/blob/main/docs/repo_governance/SETTINGS.md,2,2
+2026-11-29,8,/danielep71/K-TEMPLATE/blob/main/docs/setup/REPOSITORY_SETUP.md,/blob/main/docs/setup/REPOSITORY_SETUP.md,2,2
+2026-11-29,9,/danielep71/K-TEMPLATE/pull/150,/pull/150,2,2
+2026-11-29,10,/danielep71/K-TEMPLATE/blob/71cebc8a20df633512006b2fd67c1177cfb052ed/tools/check_issues.py,/blob/71cebc8a20df633512006b2fd67c1177cfb052ed/tools/check_issues.py,1,1
