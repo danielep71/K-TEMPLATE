@@ -500,6 +500,12 @@ Use only the categories an entry needs.
   managed Actions setting that applies to the destination cannot be read,
   naming each one as unknown, instead of making every write and then asking
   you to set a value it never saw. `--check` is unchanged (#533).
+- The handover row for `tests/fixtures/` in `docs/setup/REPOSITORY_SETUP.md`
+  separates pointing `CaseIllustrativeResults` at replacement cases from
+  replacing it. For the second route it names the fixture readers and the
+  constant to remove, the `Fixtures` parameter that stays, the counts and
+  the guides to update, and that `results.json` is then an empty list that
+  the evidence policy still requires (#607). Documentation only: no Excel run.
 
 ## [1.0.0] - 2026-11-11
 
