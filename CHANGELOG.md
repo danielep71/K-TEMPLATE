@@ -506,6 +506,13 @@ Use only the categories an entry needs.
   constant to remove, the `Fixtures` parameter that stays, the counts and
   the guides to update, and that `results.json` is then an empty list that
   the evidence policy still requires (#607). Documentation only: no Excel run.
+- Step 5 of *Optional: retire the setup tooling* in `docs/setup/REPOSITORY_SETUP.md`
+  says what `check_links.py` and `check_doc_commands.py` find (links, anchors and
+  `python tools/` commands) and lists what they miss after the setup files are
+  deleted: a row of the README, two sections of `docs/repo_governance/SETTINGS.md`,
+  a sentence of the governance README, criterion 5 of the closeout and two
+  comments. It ends with a search that leaves only the changelog and the dated
+  settings evidence (#608). Documentation only: no Excel run.
 
 ## [1.0.0] - 2026-11-11
 
