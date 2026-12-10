@@ -371,15 +371,39 @@ utilities. Keep them in the source template so future repositories receive them.
    `tests/test_workflow_controls.py`.
 
 5. Update `README.md`, `docs/repo_governance/README.md`,
-   `docs/repo_governance/SETTINGS.md` and `CONTRIBUTING.md`: remove links and
-   commands that reference deleted files, and explain how settings will be
-   maintained going forward. Preserve the actual settings reference. In
-   `CONTRIBUTING.md`, replace the link to this guide with the Ruff and mypy
-   commands of *Maintain the baseline* below. In `docs/release/CLOSEOUT.md`,
-   replace criterion 5, which runs the setup script, with the way you now
-   verify the settings. `python tools/check_links.py` lists any link left
-   behind, and `python tools/check_doc_commands.py` any command of a deleted
-   tool.
+   `docs/repo_governance/SETTINGS.md`, `CONTRIBUTING.md` and
+   `docs/release/CLOSEOUT.md`: remove what describes or runs the deleted files,
+   and explain how settings will be maintained and verified going forward.
+   Preserve the actual settings reference. In `CONTRIBUTING.md`, replace the
+   link to this guide with the Ruff and mypy commands of *Maintain the
+   baseline* below.
+
+   `python tools/check_links.py` lists the links and anchors left behind, and
+   `python tools/check_doc_commands.py` the commands that start with
+   `python tools/` and name a deleted tool. They find nothing else, and both
+   pass while the following remain, so change each by hand:
+
+   - the **Detect settings drift** row of the *Quality gates* table of
+     `README.md`, which has no link (the row of the table of triggers links the
+     deleted workflow, so `check_links.py` reports it);
+   - the sections *Applying this baseline* and *Scheduled drift check* of
+     `docs/repo_governance/SETTINGS.md`, which describe the deleted script and
+     workflow: replace them with the way settings are now kept, and keep the
+     references above them;
+   - the sentence of `docs/repo_governance/README.md` about the daily **Detect
+     settings drift** workflow;
+   - criterion 5 of `docs/release/CLOSEOUT.md`, which names
+     `setup_repository.py --check` without `python tools/`: replace it with the
+     way you now verify the settings;
+   - two comments that name deleted files: the one in
+     `tests/test_workflow_controls.py` above the assertion on the required job
+     name, which cites `tests/test_setup_repository.py`, and the one in
+     `tools/check_doc_commands.py` above `REMOVED_ONCE_RUN`, which cites this
+     guide. Reword them so that they name no deleted file.
+
+   Then search the checkout for `setup_repository`, `settings-drift` and
+   `Detect settings drift`: only `CHANGELOG.md` and the dated settings
+   evidence may still name them.
 6. Verify that the cleanup PR reports a passing **`Repository integrity`** check
    with the intended project checks, then merge it through the protected PR process.
 
