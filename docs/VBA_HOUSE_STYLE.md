@@ -360,6 +360,15 @@ comments unchanged, while a change to a statement needs a new Excel run.
 it examined no component. The call check is advisory: **Repository
 integrity** reports its findings as a warning, not a failure.
 
+The checks read only the files Git tracks, staged ones included. A new
+component under `src/`, `tests/modules/` or `examples/modules/` is examined
+after `git add`, not before. Until then each check prints a line such as
+`NOTE: src/modules/DEMO_Host.bas is not tracked, so it was not examined; run
+git add src/modules/DEMO_Host.bas`, which never changes its verdict, and
+`check_vba_public_api.py` says so for a row of
+[PUBLIC_API.txt](PUBLIC_API.txt) whose component is in that state. An ignored
+file stays out.
+
 | Check | Enforces |
 | --- | --- |
 | `tools/check_vba_source.py` | Each component in its home with its role's prefix and a `VB_Name` equal to its file name, names unique ignoring case and at most 31 characters; ASCII only; `Option Explicit`, and `Option Private Module` in core and test modules; no `Option Base`; no tab or trailing white space, except in a form's VBE header; closed string literals; each form beside its `.frx`; LF storage with CRLF checkout; no workbook committed except `src/workbook/Template.xlsx` and the regulatory source copies under `docs/methodology/sources/` |

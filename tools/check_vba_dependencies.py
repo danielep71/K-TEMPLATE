@@ -289,9 +289,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
-    findings, components = check(args.root.resolve())
+    root = args.root.resolve()
+    findings, components = check(root)
     return report("vba-dependencies", findings,
-                  f"{components} component(s) in {', '.join((*INDEPENDENT, EXAMPLES))}")
+                  f"{components} component(s) in {', '.join((*INDEPENDENT, EXAMPLES))}", root=root)
 
 
 if __name__ == "__main__":
