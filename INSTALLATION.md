@@ -203,6 +203,17 @@ missing workbook, a missing or malformed evidence policy, or a missing
 LibreOffice or UNO bridge. LibreOffice is not a supported host, and this is
 never Excel evidence.
 
+A case that calls a native library, such as a Windows DLL that a `Declare`
+imports, cannot run there: LibreOffice records error 73 for it. List that
+case in `KNOWN_ERRORS` of `tools/devbuild/lo_smoke.py` as its name and the
+error number, for example `("process-id", 73)`. The summary then names, under
+`accepted`, the error, the `<case>.unexpected-error` failure that follows it
+and the `harness.completeness` failure that the case causes, and the exit
+code reflects the rest of the run. In a run log that holds a known error,
+`harness.completeness` also covers a case or assertion missing for another
+reason, so read `accepted` to see what the early warning did not check. The
+Excel run still runs the case.
+
 <a id="running-the-harness"></a>
 
 ## 🧪 Running the harness

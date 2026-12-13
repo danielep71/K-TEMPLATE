@@ -475,6 +475,13 @@ Use only the categories an entry needs.
 
 ### Fixed
 
+- `tools/devbuild/lo_smoke.py` has a way to accept a case that calls a native
+  library, which LibreOffice cannot run and records as error 73: a project
+  lists it in `KNOWN_ERRORS` as its name and the error number. The summary then
+  names, under `accepted`, the error, the failure of the case and the
+  `harness.completeness` failure it causes, and the exit code reflects the rest
+  of the run, instead of being 1 on every run. The docstring and
+  *Early warning in LibreOffice* of `INSTALLATION.md` say how (#614).
 - *Public API inventory* says what a change to a supported function that
   calculates nothing, such as a version or build-stamp function, a formatting
   helper or a host query, updates in place of a calculation contract: the
