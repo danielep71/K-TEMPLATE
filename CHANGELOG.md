@@ -475,6 +475,13 @@ Use only the categories an entry needs.
 
 ### Fixed
 
+- *Public API inventory* says what a change to a supported function that
+  calculates nothing, such as a version or build-stamp function, a formatting
+  helper or a host query, updates in place of a calculation contract: the
+  procedure's header, with the pull request stating that it changes no
+  calculation. A function whose result is a regulatory figure, a step of one
+  or an input to one still needs a calculation contract. The house style
+  points to the same rule (#613).
 - The VBA static checks name a `.bas`, `.cls` or `.frm` file under `src/`,
   `tests/modules/` or `examples/modules/` that Git does not track, as not
   examined and to be added with `git add`, instead of passing without a word

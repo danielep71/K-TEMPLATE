@@ -146,7 +146,15 @@ request. A change to the supported API needs an issue and an update, in the
 same pull request, to:
 
 - the inventory;
-- the [calculation contract](methodology/CALCULATION_CONTRACTS.md);
+- the contract: a [calculation contract](methodology/CALCULATION_CONTRACTS.md)
+  for a function whose result is a regulatory figure or a step of one, and
+  for a function that calculates nothing, such as a version or build-stamp
+  function, a formatting helper or a host query, the
+  [header](VBA_HOUSE_STYLE.md#layout) of the procedure: its `PURPOSE`,
+  `INPUTS`, `RETURNS`, `BEHAVIOR` and `ERROR POLICY` fields state what it
+  returns and how it fails, and the pull request says that it changes no
+  calculation. A function whose result feeds a regulatory figure needs a
+  calculation contract, however small it is;
 - the tests.
 
 There are no supported entry points until these are reviewed together with
