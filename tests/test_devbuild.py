@@ -974,6 +974,82 @@ class LibreOfficeSmoke(unittest.TestCase):
         self.assertEqual(summary["unexpected"], [])
         self.assertEqual(code, 0)
 
+    PROCESS_ID_LINES = [
+        "ERROR=process-id; number=73; source=; description=Not implemented.",
+        "FAILURE=process-id.unexpected-error; number=73; source=",
+        "FAILURE=harness.completeness; expected cases=1, assertions=2; "
+        "observed cases=1, assertions=0",
+    ]
+
+    def triage(self, lines: list[str], known: set[tuple[str, int]] | None = None,
+               ) -> tuple[list[str], list[str]]:
+        logs = {"host.log": {"result": "RESULT=FAIL", "failures": lines}}
+        with unittest.mock.patch.object(
+                lo_smoke, "KNOWN_ERRORS",
+                frozenset({("process-id", 73)} if known is None else known)):
+            return lo_smoke.triage(logs, {})
+
+    def test_a_known_native_error_and_the_failures_it_causes_are_accepted(self) -> None:
+        unexpected, accepted = self.triage(self.PROCESS_ID_LINES)
+        self.assertEqual(unexpected, [])
+        self.assertEqual(accepted, [f"host.log: {line}" for line in self.PROCESS_ID_LINES])
+
+    def test_an_error_that_is_not_listed_is_unexpected_with_what_it_causes(self) -> None:
+        for known in (set(), {("process-id", 74)}, {("other", 73)}):
+            with self.subTest(known=known):
+                unexpected, accepted = self.triage(self.PROCESS_ID_LINES, known)
+                self.assertEqual(accepted, [])
+                self.assertEqual(unexpected,
+                                 [f"host.log: {line}" for line in self.PROCESS_ID_LINES])
+
+    def test_incompleteness_is_accepted_only_beside_a_known_error(self) -> None:
+        unexpected, accepted = self.triage(self.PROCESS_ID_LINES[2:])
+        self.assertEqual((unexpected, accepted),
+                         ([f"host.log: {self.PROCESS_ID_LINES[2]}"], []))
+
+    def test_another_failure_in_the_same_log_stays_unexpected(self) -> None:
+        other = ["FAILURE=exact-double/half-plus-quarter",
+                 "ERROR=other-case; number=73; source=; description=Not implemented.",
+                 "FAILURE=other-case.unexpected-error; number=73; source="]
+        unexpected, accepted = self.triage([*other, *self.PROCESS_ID_LINES])
+        self.assertEqual(unexpected, [f"host.log: {line}" for line in other])
+        self.assertEqual(accepted, [f"host.log: {line}" for line in self.PROCESS_ID_LINES])
+
+    def test_a_suite_with_a_known_native_error_exits_0_and_names_what_it_accepted(
+            self) -> None:
+        policy = check_excel_run.working_policy(ROOT)
+        injected = policy.logs["INJECTED_FAILURE"]
+
+        def certify(_context: object, workbook: Path, folder: Path,
+                    procedure: str) -> dict[str, object]:
+            for name in policy.logs.values():
+                lines = ["FAILURE=exact-double/half-plus-quarter"] if name == injected else []
+                lines += self.PROCESS_ID_LINES if name == policy.logs["NORMAL"] else []
+                (folder / name).write_text("\n".join([*lines, "RESULT=FAIL"]) + "\n",
+                                           encoding="utf-8")
+            (folder / policy.certification).write_text("CERTIFIED\n", encoding="utf-8")
+            (folder / policy.results).write_text('{"kind": "test-results"}', encoding="utf-8")
+            return {"workbook": str(workbook), "error": None}
+
+        for known, expected_code in (({("process-id", 73)}, 0), (set(), 1)):
+            with self.subTest(known=known), tempfile.TemporaryDirectory() as directory:
+                workbook = Path(directory) / "Workbook.xlsm"
+                workbook.write_bytes(b"built")
+                with unittest.mock.patch.object(lo_smoke, "KNOWN_ERRORS", frozenset(known)), \
+                        unittest.mock.patch("shutil.which", return_value="soffice"), \
+                        unittest.mock.patch("importlib.util.find_spec",
+                                            return_value=object()), \
+                        unittest.mock.patch("subprocess.Popen"), \
+                        unittest.mock.patch.object(lo_smoke, "connect"), \
+                        unittest.mock.patch.object(lo_smoke, "enable_vba"), \
+                        unittest.mock.patch.object(lo_smoke, "certify", side_effect=certify), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    code = lo_smoke.main([str(workbook)])
+                summary = json.loads(output.getvalue())
+                self.assertEqual(code, expected_code)
+                self.assertEqual(len(summary["accepted"]), 3 if known else 0)
+                self.assertEqual(len(summary["unexpected"]), 0 if known else 3)
+
 
 if __name__ == "__main__":
     unittest.main()
