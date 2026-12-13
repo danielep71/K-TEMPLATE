@@ -46,7 +46,9 @@ also use `Option Private Module`. Procedures are `Private` unless another
 component calls them. `Public` does not mean supported: only the declarations
 listed under `[supported]` in [PUBLIC_API.txt](PUBLIC_API.txt) are the
 supported API, and a change to one updates the inventory, its contract and its
-tests together. Every other `Public` declaration under `src/` is listed under
+tests together; for a function that calculates nothing, the contract is its
+[header](#layout), as [Public API inventory](REPOSITORY_STRUCTURE.md#public-api-inventory)
+says. Every other `Public` declaration under `src/` is listed under
 `[project-public]`, so making a member `Public` is a reviewed change.
 
 - Declare array bounds explicitly; never use `Option Base`.
