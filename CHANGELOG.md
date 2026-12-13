@@ -475,6 +475,13 @@ Use only the categories an entry needs.
 
 ### Fixed
 
+- The VBA static checks name a `.bas`, `.cls` or `.frm` file under `src/`,
+  `tests/modules/` or `examples/modules/` that Git does not track, as not
+  examined and to be added with `git add`, instead of passing without a word
+  about it. `check_vba_public_api.py` says so for a row of `docs/PUBLIC_API.txt`
+  whose component is in that state, instead of "listed declaration not in
+  src/modules/". The checks still read tracked files only; the verdict and the
+  output with every component tracked are unchanged (#612).
 - `tools/initialize_repository.py` writes no file when it only lists the
   changes, not even the bytecode of the tools it imports, as the README says
   (#464).

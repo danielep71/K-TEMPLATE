@@ -13,11 +13,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from gitio import tracked
+from gitio import GitError, git, tracked
 
 # The exported VBA components; a form's binary .frx goes with its .frm. A tuple,
 # so that str.endswith takes it and a message lists it in a fixed order.
 VBA_SUFFIXES = (".bas", ".cls", ".frm")
+# The folders that hold exported VBA components.
+SOURCE_DIRECTORIES = ("src", "tests/modules", "examples/modules")
 HOUSE_STYLE = "docs/VBA_HOUSE_STYLE.md"
 # The facade prefix of the house style's naming table, such as SACCR_; the
 # <REGIME>_ placeholder, until it is replaced, stands for any project prefix.
@@ -43,14 +45,34 @@ class Finding:
             f"{self.path}: {self.message}"
 
 
-def report(gate: str, findings: Sequence[Finding], counted: str) -> int:
+def untracked_components(root: Path) -> list[str]:
+    """The VBA components under the source folders that Git neither tracks nor
+    ignores, as sorted root-relative paths. The checks read tracked files only,
+    so none of these was examined. An ignored file stays out, and so does
+    everything when Git cannot list the files."""
+    try:
+        listed = git(root, "ls-files", "-z", "--others", "--exclude-standard", "--",
+                     *SOURCE_DIRECTORIES)
+    except GitError:
+        return []
+    names = (item.decode("utf-8", errors="surrogateescape") for item in listed.split(b"\0")
+             if item)
+    return sorted(name for name in names if Path(name).suffix.lower() in VBA_SUFFIXES)
+
+
+def report(gate: str, findings: Sequence[Finding], counted: str,
+           root: Path | None = None) -> int:
     """Print the findings and a one-line verdict; return the exit code.
 
     ``counted`` says what was examined, so that a pass over nothing reads as
-    such: these are static checks, never a compilation or a calculation.
+    such: these are static checks, never a compilation or a calculation. With
+    ``root``, a component that Git does not track yet is named as not examined;
+    the note never changes the verdict.
     """
     for finding in findings:
         print(f"FAIL: {finding}")
+    for path in untracked_components(root) if root is not None else ():
+        print(f"NOTE: {path} is not tracked, so it was not examined; run git add {path}")
     status = "FAIL" if findings else "PASS"
     print(f"{gate}: {status} ({counted}; static check, nothing compiled or run)")
     return 1 if findings else 0

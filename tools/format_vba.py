@@ -59,10 +59,9 @@ from pathlib import Path
 import gitio
 import vba_baseline
 from vba_header_layout import check_text
-from vba_lexer import VBA_SUFFIXES
+from vba_lexer import SOURCE_DIRECTORIES, VBA_SUFFIXES
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE_DIRECTORIES = ("src", "tests/modules", "examples/modules")
 INDENT = "    "
 
 PROCEDURE = re.compile(r"^(?:(?:Public|Private|Friend)\s+)?(?:Static\s+)?"

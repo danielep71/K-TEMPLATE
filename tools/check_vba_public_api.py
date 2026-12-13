@@ -20,7 +20,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,6 +33,7 @@ from vba_lexer import (
     report,
     split_statements,
     tracked_components,
+    untracked_components,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -350,9 +351,16 @@ def read_inventory(root: Path) -> tuple[Inventory, list[Finding]]:
     return inventory, findings
 
 
-def inventory_findings(declarations: dict[Declaration, list[str]],
-                       inventory: Inventory) -> list[Finding]:
-    """Each tier and the source must list the same declarations with the same signatures."""
+def inventory_findings(declarations: dict[Declaration, list[str]], inventory: Inventory,
+                       untracked: Mapping[str, str] | None = None) -> list[Finding]:
+    """Each tier and the source must list the same declarations with the same signatures.
+
+    ``untracked`` maps the lower-case name of each component that Git does not
+    track to its path. A row whose component is there is reported as
+    unexamined, not as missing from the source, and its signature record is
+    not stale: no check read the file.
+    """
+    untracked = untracked or {}
     actual: dict[str, tuple[str, str, set[str]]] = {}
     for declaration in declarations:
         tier = tier_of(declaration.path)
@@ -380,11 +388,18 @@ def inventory_findings(declarations: dict[Declaration, list[str]],
                                                      f"{sorted(records[tier])!r}"))
         elif not records:
             findings.append(Finding(INVENTORY, None, f"signature record missing: {key}"))
-    findings.extend(Finding(INVENTORY, None, f"listed declaration not in {TIER_HOMES[tier]}: "
-                                             f"{row}")
-                    for folded, (tier, row) in inventory.rows.items() if folded not in actual)
+    for folded, (listed_tier, listed) in inventory.rows.items():
+        if folded in actual:
+            continue
+        path = untracked.get(folded.split("\t")[0])
+        findings.append(Finding(
+            INVENTORY, None,
+            f"listed declaration in {path}, which Git does not track, so no check read it; "
+            f"run git add {path}: {listed}" if path else
+            f"listed declaration not in {TIER_HOMES[listed_tier]}: {listed}"))
     findings.extend(Finding(INVENTORY, None, f"stale signature record: {folded}")
-                    for folded in inventory.signatures if folded not in actual)
+                    for folded in inventory.signatures
+                    if folded not in actual and folded.split("\t")[0] not in untracked)
     if not inventory.tiered and any(tier == PROJECT_PUBLIC for _, tier, _ in actual.values()):
         findings.append(Finding(INVENTORY, None, "the inventory has no tier heading, so it is "
                                                  "read as [supported] alone; list the other "
@@ -406,7 +421,9 @@ def check(root: Path) -> tuple[list[Finding], int, int, int]:
     findings.extend(collisions(declarations))
     inventory, errors = read_inventory(root)
     findings.extend(errors)
-    findings.extend(inventory_findings(declarations, inventory))
+    unread = {Path(path).stem.casefold(): path for path in untracked_components(root)
+              if path.startswith(HOMES)}
+    findings.extend(inventory_findings(declarations, inventory, unread))
     counts = {tier: len({declaration.key.casefold() for declaration in declarations
                          if tier_of(declaration.path) == tier}) for tier in TIERS}
     return findings, len(components), counts[SUPPORTED], counts[PROJECT_PUBLIC]
@@ -416,10 +433,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
-    findings, components, supported, project = check(args.root.resolve())
+    root = args.root.resolve()
+    findings, components, supported, project = check(root)
     return report("vba-public-api", findings, f"{components} VBA component(s), "
                   f"{supported} supported declaration(s) in {PUBLIC_HOME}, "
-                  f"{project} project-public declaration(s) in the rest of src/")
+                  f"{project} project-public declaration(s) in the rest of src/", root=root)
 
 
 if __name__ == "__main__":

@@ -102,7 +102,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"baselined: {name}: {vba_baseline.baselined_message(baseline_name)}")
     return report("vba-layout", findings,
                   f"{components} VBA component(s), {len(baselined)} baselined, "
-                  f"{procedures} procedure(s)")
+                  f"{procedures} procedure(s)", root=root)
 
 
 if __name__ == "__main__":

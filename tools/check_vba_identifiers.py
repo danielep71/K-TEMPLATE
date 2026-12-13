@@ -523,9 +523,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
-    findings, components, procedures = check(args.root.resolve())
+    root = args.root.resolve()
+    findings, components, procedures = check(root)
     return report("vba-identifiers", findings,
-                  f"{components} VBA component(s), {procedures} procedure(s)")
+                  f"{components} VBA component(s), {procedures} procedure(s)", root=root)
 
 
 if __name__ == "__main__":
