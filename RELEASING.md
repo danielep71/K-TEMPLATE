@@ -332,9 +332,24 @@ notes. A private repository attests only on GitHub Enterprise Cloud, with the
 repository variable `RELEASE_ATTESTATIONS` set to `enabled`. Without the
 variable, the draft is created without an attestation, and its notes say so.
 With the variable but without Enterprise Cloud, the attestation fails and no
-draft is created: leave the variable unset there. To rehearse before tagging,
-run the workflow by hand on the candidate's ref: it checks the changelog and
-builds the bundle as an artifact, with no attestation and no release.
+draft is created: leave the variable unset there.
+
+To rehearse before tagging, run the workflow by hand with the candidate's
+commit, or a ref that points at it, as its input; the run is named
+`Release — rehearsal of <ref>`. It creates no attestation and no release. It
+runs the checks of the list above that need no tag, and fails if any fails:
+
+- the commit is on the default branch, so integrate the candidate first;
+- `CHANGELOG.md` passes `tools/check_changelog.py`;
+- **Repository integrity** succeeded on the commit.
+
+It then builds the bundle and `SHA256SUMS` as an artifact. When `VERSION` at
+the commit is the newest release of `CHANGELOG.md`, as after step 1, the
+bundle is `<repository>-X.Y.Z-source.tar.gz`, byte for byte the one that the
+tag `vX.Y.Z` on the same commit will build, so its SHA-256 is the one the
+release will publish. Otherwise the bundle is named after the short commit,
+and no tag can be made there yet. `python tools/release.py rehearse <ref>
+--default-branch main` prints which name applies.
 
 ### 7. Publish and verify
 
