@@ -187,7 +187,9 @@ gh api graphql --paginate -f owner=OWNER -f name=REPO -f query="$PULLS" --jq '
 
 A `TRUNCATED` line names an issue or pull request with more comments or
 reviews than one page holds: open it and read it in the browser, or page the
-query further. Print the revisions of every other listed item:
+query further. Print the revisions of every other listed item; an item with
+more than 100 revisions prints a `TRUNCATED` line of its own, and the
+revisions after the first 100 are read in the browser:
 
 ```sh
 NODE='query($id: ID!) {
@@ -199,7 +201,10 @@ NODE='query($id: ID!) {
 }'
 awk -F'\t' '$1 != "TRUNCATED" {print $3}' edited.tsv | while read -r ID; do
   gh api graphql -f id="$ID" -f query="$NODE" \
-    --jq '.data.node.userContentEdits | "revisions: \(.totalCount)", (.nodes[] | "--- \(.editedAt)\n\(.diff)")'
+    --jq '.data.node.userContentEdits
+      | (select(.totalCount > 100) | "TRUNCATED: only 100 of \(.totalCount) revisions"),
+        "revisions: \(.totalCount)",
+        (.nodes[] | "--- \(.editedAt)\n\(.diff)")'
 done
 ```
 
