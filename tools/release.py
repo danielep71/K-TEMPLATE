@@ -47,10 +47,17 @@ Subcommands, all read-only apart from the files that bundle writes:
   Prints the release notes: the tag message, then the changelog section of
   the version.
 - bundle REF --name NAME --out DIR
-  Writes DIR/NAME-VERSION-source.tar.gz, a gzip of `git archive` of REF with
-  no timestamp in the gzip header, and DIR/SHA256SUMS. The same REF gives the
-  same bytes. VERSION is the tag's version, or the short commit for another
-  ref, as in a rehearsal.
+  Writes DIR/NAME-VERSION-source.tar.gz, a gzip of `git archive` of the
+  commit of REF under the prefix NAME-VERSION/, with no timestamp in the gzip
+  header, and DIR/SHA256SUMS. The same commit and VERSION give the same bytes.
+  VERSION is the tag's version for a vX.Y.Z tag. For another ref, as in a
+  rehearsal, it is the commit's VERSION file when that equals the newest
+  release of its CHANGELOG.md, as verify requires of a tag, so that the bundle is byte for byte the
+  one a vX.Y.Z tag on the same commit builds; otherwise the short commit.
+- rehearse REF --default-branch BRANCH
+  The checks of a rehearsal that need no tag: fails unless the commit of REF
+  is on origin/BRANCH. It prints the name the bundle of REF will have, and
+  whether that is the name a tag will give it.
 - verify-published TAG --repository OWNER/NAME [--milestone N]
   [--asset FILE=SHA256 ...]
   After publication, prints one line per fact and fails unless, with
@@ -197,9 +204,7 @@ def verify(root: Path, tag: str, default_branch: str,
         recorded = ""
     if recorded != version:
         problems.append(f"{VERSION} at {tag} is {recorded or 'missing'}, not {version}")
-    try:
-        gitio.git(root, "merge-base", "--is-ancestor", commit, f"origin/{default_branch}")
-    except GitError:
+    if not on_branch(root, commit, default_branch):
         problems.append(f"{tag} ({commit[:12]}) is not on origin/{default_branch}")
     if kind == "tag":
         message = git(root, "tag", "-l", "--format=%(contents)", tag)
@@ -216,6 +221,53 @@ def verify(root: Path, tag: str, default_branch: str,
     elif evidence is not None:
         problems.append(f"{tag} has no message to declare the Excel evidence in")
     return problems
+
+
+def on_branch(root: Path, commit: str, branch: str) -> bool:
+    """Whether the commit is origin/branch or one of its ancestors."""
+    try:
+        gitio.git(root, "merge-base", "--is-ancestor", commit, f"origin/{branch}")
+    except GitError:
+        return False
+    return True
+
+
+def prepared_version(root: Path, commit: str) -> str | None:
+    """The commit's VERSION when it equals the newest release of its
+    CHANGELOG.md, as verify requires of a vX.Y.Z tag; None otherwise."""
+    try:
+        recorded = git(root, "show", f"{commit}:{VERSION}").strip()
+        released = released_versions(git(root, "show", f"{commit}:{CHANGELOG}"))
+    except ReleaseError:
+        return None
+    return recorded if released and released[0] == recorded else None
+
+
+def bundle_version(root: Path, ref: str) -> tuple[str, str]:
+    """The commit of ref and the version its bundle is named after: the tag's
+    for a vX.Y.Z tag, the prepared version of the commit for another ref, or
+    else its short commit."""
+    commit = git(root, "rev-parse", f"{ref}^{{commit}}").strip()
+    match = TAG.match(ref)
+    if match:
+        return commit, match.group(1)
+    return commit, prepared_version(root, commit) or commit[:12]
+
+
+def rehearse(root: Path, ref: str, default_branch: str) -> tuple[list[str], str]:
+    """The problems of a rehearsal of ref that need no tag, and a line that
+    says what its bundle will be named."""
+    commit, version = bundle_version(root, ref)
+    problems = [] if on_branch(root, commit, default_branch) else [
+        f"{ref} ({commit[:12]}) is not on origin/{default_branch}; a tag there would fail"]
+    if version == commit[:12]:
+        note = (f"the bundle is named after the short commit {version}: {VERSION} at "
+                f"{commit[:12]} is not the newest release of {CHANGELOG}, so no "
+                "tag can be made there yet")
+    else:
+        note = (f"the bundle is named after {VERSION} {version}, with the bytes the tag "
+                f"v{version} on {commit[:12]} will build")
+    return problems, note
 
 
 def holds_vba(root: Path, commit: str) -> bool:
@@ -409,9 +461,7 @@ def notes(root: Path, tag: str) -> str:
 
 def bundle(root: Path, ref: str, name: str, out: Path) -> list[Path]:
     """The source archive of ref and its checksums, byte for byte reproducible."""
-    commit = git(root, "rev-parse", f"{ref}^{{commit}}").strip()
-    match = TAG.match(ref)
-    version = match.group(1) if match else commit[:12]
+    commit, version = bundle_version(root, ref)
     stem = f"{name}-{version}"
     try:
         archive = gitio.git(root, "archive", "--format=tar", f"--prefix={stem}/", commit)
@@ -657,6 +707,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     runs.add_argument("--sha", required=True)
     describe = commands.add_parser("notes", help="print the release notes of a tag")
     describe.add_argument("tag")
+    rehearsal = commands.add_parser("rehearse", help="the checks of a rehearsal that need "
+                                                     "no tag")
+    rehearsal.add_argument("ref")
+    rehearsal.add_argument("--default-branch", required=True)
     package = commands.add_parser("bundle", help="write the source archive and checksums")
     package.add_argument("ref")
     package.add_argument("--name", required=True)
@@ -692,17 +746,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             for path in bundle(root, args.ref, args.name, args.out):
                 print(f"wrote {path}")
             return 0
+        if args.command == "rehearse":
+            problems, note = rehearse(root, args.ref, args.default_branch)
+            print(f"NOTE: {note}")
         given = ((args.excel_evidence, args.workbook)
                  if args.command == "verify" and args.excel_evidence is not None else None)
-        problems = (verify(root, args.tag, args.default_branch, given)
-                    if args.command == "verify" else integrity(args.repository, args.sha))
+        if args.command != "rehearse":
+            problems = (verify(root, args.tag, args.default_branch, given)
+                        if args.command == "verify" else integrity(args.repository, args.sha))
     except ReleaseError as error:
         problems = [str(error)]
     for problem in problems:
         print(f"FAIL: {problem}")
     # Each subcommand is named by its own argument: only integrity has --sha.
     label = (args.sha[:12] if args.command == "integrity"
-             else args.ref if args.command == "bundle" else args.tag)
+             else args.ref if args.command in ("bundle", "rehearse") else args.tag)
     print(f"release-{args.command}: {'FAIL' if problems else 'PASS'} ({label})")
     return 1 if problems else 0
 

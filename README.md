@@ -193,7 +193,7 @@ flowchart LR
 | **Issue triage** | Every open issue against the [triage rules](docs/repo_governance/ISSUE_LABELS.md#triage-rules) |
 | **Closing keywords** | The closing keywords a pull request would carry to the default branch: none into a release branch, none for an open issue in an integration |
 | **Keep milestones issue-only** | Removes any milestone set on a pull request, and lists each removal |
-| **Release** | Verifies the tag, builds a reproducible source bundle, attests it where the repository allows it and drafts the release |
+| **Release** | Verifies the tag, builds a reproducible source bundle, attests it where the repository allows it and drafts the release; a manual run rehearses a commit before its tag |
 | **Traffic history** | Optional: collects clones and visitors for the badges above |
 
 Each workflow runs on the events of its `on:` block:

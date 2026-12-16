@@ -475,6 +475,15 @@ Use only the categories an entry needs.
 
 ### Fixed
 
+- A manual run of the **Release** workflow, the rehearsal of `RELEASING.md`
+  step 6, now builds the bundle that the tag will build. On a commit whose
+  `VERSION` is the newest release of `CHANGELOG.md`, `tools/release.py bundle`
+  names it `<repository>-X.Y.Z-source.tar.gz`, with the bytes that the tag
+  `vX.Y.Z` on that commit gives, instead of naming it after the short commit.
+  The rehearsal also fails, as the tag would, on a commit that is not on the
+  default branch (the new `tools/release.py rehearse`) or where **Repository
+  integrity** did not succeed. Its run is named after the rehearsed ref, and
+  step 6 says what it checks and how it names the bundle (#615).
 - **Keep milestones issue-only** starts on a pull request again. It was
   started by `pull_request_target`, which GitHub blocks by default in a public
   repository, so each run on a pull request ended in `startup_failure` with no
