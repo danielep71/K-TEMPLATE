@@ -475,6 +475,13 @@ Use only the categories an entry needs.
 
 ### Fixed
 
+- **Keep milestones issue-only** starts on a pull request again. It was
+  started by `pull_request_target`, which GitHub blocks by default in a public
+  repository, so each run on a pull request ended in `startup_failure` with no
+  job. It now uses `pull_request`, since it needs no secret. A pull
+  request from a fork or by Dependabot has a read-only token there: the job
+  warns, and the weekly or manual scan removes its milestone, as before. A test
+  fails if any workflow is started by `pull_request_target` (#610).
 - `tools/devbuild/lo_smoke.py` has a way to accept a case that calls a native
   library, which LibreOffice cannot run and records as error 73: a project
   lists it in `KNOWN_ERRORS` as its name and the error number. The summary then

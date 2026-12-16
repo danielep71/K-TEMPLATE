@@ -160,7 +160,7 @@ apply.
   Update it when a new release branch opens, or remove it when none is active.
 - GitHub reads some files only from the default branch: the issue forms, this
   pull request template, `.github/dependabot.yml`, and the workflows started by
-  issue, milestone, schedule and `pull_request_target` events. A change to one of them that is
+  issue, milestone and schedule events. A change to one of them that is
   merged only into the release branch takes effect after the next integration;
   integrate early when it must apply sooner.
 
