@@ -453,19 +453,28 @@ class WorkflowControlTests(unittest.TestCase):
     def test_milestone_workflow_never_runs_pull_request_code(self):
         document = workflows()['pr-milestones.yml']
         self.assertIn('github.event.pull_request.number', document['concurrency']['group'])
-        self.assertEqual(set(document['on']), {'push', 'pull_request_target', 'schedule', 'workflow_dispatch'})
+        self.assertEqual(set(document['on']), {'push', 'pull_request', 'schedule', 'workflow_dispatch'})
         self.assertEqual(document['on']['push'], {'paths': ['.github/workflows/pr-milestones.yml']})
-        self.assertEqual(document['on']['pull_request_target'],
+        self.assertEqual(document['on']['pull_request'],
                          {'types': ['opened', 'reopened', 'edited', 'milestoned']})
         self.assertEqual(document['permissions'], {})
         job = document['jobs']['reconcile']
         self.assertEqual(job['permissions'], {'issues': 'read', 'pull-requests': 'write'})
         self.assertIn('github.event.repository.default_branch', job['if'])
+        self.assertIn("github.event_name == 'pull_request' ||", job['if'])
         self.assertEqual(len(job['steps']), 1)
         step = job['steps'][0]
         self.assertEqual(set(step), {'name', 'env', 'run'})
         self.assertEqual(step['env'], {'GH_TOKEN': '${{ github.token }}'})
         self.assertNotIn('${{', step['run'])
+
+    def test_no_workflow_is_started_by_pull_request_target(self):
+        # GitHub blocks the event by default in a public repository, so such a
+        # workflow ends in startup_failure with no job and no message. A workflow
+        # that needs no secret uses pull_request.
+        for name, document in workflows().items():
+            with self.subTest(workflow=name):
+                self.assertNotIn('pull_request_target', document['on'])
 
     def test_closing_keywords_read_the_pull_request_from_the_event_file(self):
         document = workflows()['closing-keywords.yml']
