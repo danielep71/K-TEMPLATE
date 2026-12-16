@@ -73,8 +73,9 @@ Use only the categories an entry needs.
   guide covers the case without GraphQL: open the *edited* labels in the
   browser, or leave the item unchecked with the reason
   ([#616](https://github.com/danielep71/K-TEMPLATE/issues/616)). The queries
-  were checked for syntax and against simulated responses, not against the
-  GitHub API.
+  for issues and for revisions were run on this repository through the
+  GitHub API; the pull request query was checked for syntax and against
+  simulated responses only.
 - `tools/check_vba_layout.py`, run by **Repository integrity** as `vba-layout`,
   checks the new *Layout* section of the VBA house style on every component:
   banners of exactly 79 characters, and a header with nine fields, in order
