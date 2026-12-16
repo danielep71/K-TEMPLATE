@@ -65,6 +65,17 @@ Use only the categories an entry needs.
 
 ### Added
 
+- `docs/repo_governance/DISTRIBUTION.md` says how to read the edit history of
+  issues, pull requests, comments and reviews, which the REST API does not
+  return: GraphQL queries run with `gh api graphql` list the edited items
+  and print their revisions. The checklist item **Issues and pull requests**
+  now asks to record how many edited items and revisions were read, and the
+  guide covers the case without GraphQL: open the *edited* labels in the
+  browser, or leave the item unchecked with the reason
+  ([#616](https://github.com/danielep71/K-TEMPLATE/issues/616)). The queries
+  for issues and for revisions were run on this repository through the
+  GitHub API; the pull request query was checked for syntax and against
+  simulated responses only.
 - `tools/check_vba_layout.py`, run by **Repository integrity** as `vba-layout`,
   checks the new *Layout* section of the VBA house style on every component:
   banners of exactly 79 characters, and a header with nine fields, in order
