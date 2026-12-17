@@ -29,7 +29,7 @@ Keep editorial rules, assistant instructions, branch-naming preferences, and col
 
 ## Review findings
 
-When a review of this repository finds something to fix, record each finding, or each group of findings that one change will fix, as an issue before or instead of fixing it silently. Every such issue must meet the [triage rules](docs/repo_governance/ISSUE_LABELS.md#triage-rules) of **Issue triage**. Give it the type labels that fit and the open milestone with the earliest due date, and write its dates as the `- Start date:` and `- Target end date:` lines of that guide.
+When a review of this repository finds something to fix, record each finding, or each group of findings that one change will fix, as an issue before or instead of fixing it silently. Every such issue must meet the [triage rules](docs/repo_governance/ISSUE_LABELS.md#triage-rules) of **Issue triage**. Give it the type labels that fit and the open milestone with the earliest due date, except that, once the candidate of a release is frozen, a finding that is not the fix of a failed release gate goes to the next milestone, as the [release records](RELEASING.md#release-records) do. Write its dates as the `- Start date:` and `- Target end date:` lines of that guide.
 
 Describe the finding with its file and line, the evidence, why it matters, and the proposed fix, so the issue can be resolved without the review that found it.
 

@@ -61,7 +61,9 @@ the next open milestone, the one after milestone N, never of N itself.
 `verify-published --milestone N` passes only once milestone N is closed with
 no open issue, and **Issue triage** rejects an open issue in a closed
 milestone; records filed under N could then never be completed or closed.
-Open the next milestone first if there is none. Milestone N closes in step 7,
+Open the next milestone first if there is none. For the same reason, an issue
+that records a finding after the candidate is frozen, and is not the fix of a
+failed gate, is filed under the next milestone too. Milestone N closes in step 7,
 before the GitHub Release is published, once its closeout checklist is
 complete for the candidate; the checklist's first criterion is that every
 issue of N is closed.

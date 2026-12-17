@@ -23,8 +23,9 @@ not replace the first one:
   fixed as step 2 describes: the new merge commit becomes the candidate, and
   the evidence is produced again for it. The release branch takes no other
   change.
-- Any other finding becomes an issue, or a deviation that the closeout record
-  names.
+- Any other finding becomes an issue under the next milestone, as the
+  [release records](../../RELEASING.md#release-records) file theirs, or a
+  deviation that the closeout record names.
 - Closeout criterion 8 cites every report.
 
 ## 🧭 Rules
