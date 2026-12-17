@@ -65,6 +65,17 @@ Use only the categories an entry needs.
 
 ### Added
 
+- The [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) covers what a
+  trial release showed it missed. An audit repeated after the candidate is
+  frozen is an addendum on the closeout issue, and only the failure of a gate
+  changes the candidate; closeout criterion 8 and RELEASING.md cite every
+  report. For a token that cannot read notifications, the audit reads them by
+  hand in the browser or records the section as not examined. The audit also
+  checks that each bot pull request has a tracking issue where the
+  repository requires one, and that none was merged into a release branch
+  after its candidate was frozen
+  ([#617](https://github.com/danielep71/K-TEMPLATE/issues/617)). Documentation
+  only: no calculation, workbook or tool changed.
 - `docs/repo_governance/DISTRIBUTION.md` says how to read the edit history of
   issues, pull requests, comments and reviews, which the REST API does not
   return: GraphQL queries run with `gh api graphql` list the edited items

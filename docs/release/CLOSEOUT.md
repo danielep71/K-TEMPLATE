@@ -58,7 +58,7 @@ and the Excel checks of an attached workbook stay manual
 | 5 | Repository settings match the baseline when the candidate is checked: `setup_repository.py --check` | Dated evidence record: the `--report` Markdown or the `--evidence` JSON | ☐ |
 | 6 | The file audit covers every tracked file at the candidate | File audit | ☐ |
 | 7 | The scope statement is recorded | This issue | ☐ |
-| 8 | The maintenance audit ran before the candidate was frozen; each finding is fixed, tracked in an issue or recorded as a deviation | Audit report comment | ☐ |
+| 8 | The maintenance audit ran before the candidate was frozen; each finding of it and of any audit repeated after the freeze is fixed, tracked in an issue or recorded as a deviation | Audit report comment, and each addendum | ☐ |
 
 ### Candidate record
 
