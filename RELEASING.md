@@ -94,9 +94,9 @@ A version may be published only when:
 5. the [distribution review](docs/repo_governance/DISTRIBUTION.md) for the
    release is recorded and closed;
 6. the [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) was run before
-   the candidate was frozen, its report is on the milestone closeout issue,
-   and each of its findings is fixed, tracked in an issue or accepted as a
-   deviation;
+   the candidate was frozen, its report, and that of any audit repeated after
+   the freeze, is on the milestone closeout issue, and each of their findings
+   is fixed, tracked in an issue or accepted as a deviation;
 7. the annotated tag targets the candidate; and
 8. the checks after publication pass.
 
@@ -109,7 +109,8 @@ Start with the [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) of the
 repository's issues, pull requests, review discussions and notifications, and
 post its report on the milestone closeout issue. Fix its findings through task
 pull requests before step 2 freezes the candidate, or track each in an issue
-and record it as a deviation.
+and record it as a deviation. An audit repeated after the freeze follows
+[its own rules](docs/release/MAINTENANCE_AUDIT.md).
 
 ### 1. Finalize the changelog and `VERSION`
 
