@@ -65,6 +65,14 @@ Use only the categories an entry needs.
 
 ### Added
 
+- `AGENTS.md`, [RELEASING.md](RELEASING.md#release-records) and the
+  [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) name the same
+  milestone for a review finding: the open one with the earliest due date,
+  except that once the candidate of a release is frozen, a finding that is not
+  the fix of a failed gate goes to the next milestone, so that the milestone
+  being released can close
+  ([#618](https://github.com/danielep71/K-TEMPLATE/issues/618)). Documentation
+  only.
 - The [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) covers what a
   trial release showed it missed. An audit repeated after the candidate is
   frozen is an addendum on the closeout issue, and only the failure of a gate
