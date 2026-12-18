@@ -1,4 +1,5 @@
 name: Release
+run-name: "Release — ${{ github.event_name == 'push' && github.ref_name || format('rehearsal of {0}', inputs.ref) }}"
 
 # Verifies a release tag, builds the source bundle from it, attests the
 # bundle's build provenance and drafts the GitHub Release, as RELEASING.md
@@ -6,9 +7,13 @@ name: Release
 # a release or moves a tag.
 #
 #   tag push vX.Y.Z   verify -> build -> attest -> draft
-#   manual run        rehearsal of a ref: the changelog check and the build,
-#                     with the bundle kept as an artifact; no attestation and
-#                     no release
+#   manual run        rehearsal of a ref: the checks that need no tag (the
+#                     commit is on the default branch, the changelog, and
+#                     Repository integrity) and the build, with the bundle
+#                     kept as an artifact; no attestation and no release. On a
+#                     commit whose VERSION is its newest changelog release,
+#                     the bundle has the name and the bytes that the tag on
+#                     that commit will build.
 #
 # The verification is fail-closed: an annotated vX.Y.Z tag equal to the
 # newest changelog release and to VERSION, on the default branch, whose
@@ -57,7 +62,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      # Reads the Repository integrity check run of the tagged commit.
+      # Reads the Repository integrity check run of the commit.
       checks: read
     steps:
       - name: Check out the candidate
@@ -84,10 +89,14 @@ jobs:
           git -c "http.https://github.com/.extraheader=$auth" fetch --no-tags --force origin \
             "refs/tags/$TAG:refs/tags/$TAG"
           python tools/release.py verify "$TAG" --default-branch "$DEFAULT_BRANCH"
+      - name: Check the rehearsed commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python tools/release.py rehearse HEAD --default-branch "$DEFAULT_BRANCH"
       - name: Check the changelog at the candidate
         run: python tools/check_changelog.py --repository "$GITHUB_REPOSITORY"
-      - name: Require Repository integrity on the tagged commit
-        if: github.event_name == 'push'
+      - name: Require Repository integrity on the commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: python tools/release.py integrity --repository "$GITHUB_REPOSITORY" --sha "$(git rev-parse HEAD)"

@@ -25,10 +25,12 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import check_vba_calls  # noqa: E402
 import check_vba_conditionals  # noqa: E402
+import check_vba_declares  # noqa: E402
 import check_vba_dependencies  # noqa: E402
 import check_vba_errors  # noqa: E402
 import check_vba_identifiers  # noqa: E402
 import check_vba_jumps  # noqa: E402
+import check_vba_layout  # noqa: E402
 import check_vba_public_api  # noqa: E402
 import check_vba_source  # noqa: E402
 from vba_lexer import (  # noqa: E402
@@ -37,6 +39,7 @@ from vba_lexer import (  # noqa: E402
     read_component,
     strip_code,
     tracked_components,
+    untracked_components,
 )
 
 CORE = '''Attribute VB_Name = "CORE_Validation"
@@ -3530,6 +3533,91 @@ class MainTest(unittest.TestCase):
                         verdict = output.getvalue().splitlines()[-1]
                         self.assertIn("PASS" if expected == 0 else "FAIL", verdict)
                         self.assertIn("static check, nothing compiled or run", verdict)
+
+
+UNTRACKED = "src/modules/DEMO_New.bas"
+UNTRACKED_NOTE = f"NOTE: {UNTRACKED} is not tracked, so it was not examined; run git add {UNTRACKED}"
+HOST = '''Attribute VB_Name = "DEMO_Host"
+Option Explicit
+
+Public Function DEMO_ProcessId() As Long
+        DEMO_ProcessId = 1
+End Function
+'''
+
+
+def write_untracked(root: Path, relative: str, text: str = FACADE) -> None:
+    """A component written after the files were staged, so Git does not track it."""
+    (root / relative).write_bytes(text.replace("\n", "\r\n").encode("ascii"))
+
+
+class UntrackedComponentTest(unittest.TestCase):
+    MAINS = (check_vba_calls.main, check_vba_conditionals.main, check_vba_declares.main,
+             check_vba_dependencies.main, check_vba_errors.main, check_vba_identifiers.main,
+             check_vba_jumps.main, check_vba_layout.main, check_vba_public_api.main,
+             check_vba_source.main)
+
+    def run_main(self, main: Callable[[list[str]], int], root: Path) -> tuple[int, list[str]]:
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = main(["--root", str(root)])
+        return code, output.getvalue().splitlines()
+
+    def test_every_check_names_a_component_that_git_does_not_track(self) -> None:
+        for main in self.MAINS:
+            with self.subTest(check=main.__module__), repository(VALID) as root:
+                before = self.run_main(main, root)
+                write_untracked(root, UNTRACKED)
+                code, lines = self.run_main(main, root)
+                self.assertEqual(code, before[0], lines)
+                self.assertEqual(lines.count(UNTRACKED_NOTE), 1, lines)
+                # The note comes before the verdict, which it never changes.
+                self.assertIn("static check, nothing compiled or run", lines[-1])
+                self.assertEqual([line for line in lines if line != UNTRACKED_NOTE], before[1])
+
+    def test_output_is_unchanged_when_every_component_is_tracked(self) -> None:
+        for main in self.MAINS:
+            with self.subTest(check=main.__module__), repository(VALID) as root:
+                _, lines = self.run_main(main, root)
+                self.assertFalse([line for line in lines if line.startswith("NOTE:")], lines)
+
+    def test_a_staged_component_is_examined_and_not_noted(self) -> None:
+        with repository(VALID) as root:
+            write_untracked(root, UNTRACKED)
+            subprocess.run(["git", "-C", str(root), "add", UNTRACKED], check=True)
+            for main in self.MAINS:
+                with self.subTest(check=main.__module__):
+                    _, lines = self.run_main(main, root)
+                    self.assertNotIn(UNTRACKED_NOTE, lines)
+
+    def test_only_components_of_the_source_folders_are_named(self) -> None:
+        with repository({**VALID, ".gitignore": "src/modules/Ignored.bas\n"}) as root:
+            write_untracked(root, "src/modules/Ignored.bas")
+            write_untracked(root, "docs/Elsewhere.bas")
+            write_untracked(root, "src/modules/Notes.txt")
+            write_untracked(root, "tests/modules/TEST_New.cls")
+            self.assertEqual(untracked_components(root), ["tests/modules/TEST_New.cls"])
+
+    def test_a_directory_that_is_not_a_repository_has_none(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="vba-check-") as temporary:
+            write_untracked(Path(temporary), "DEMO_New.bas")
+            self.assertEqual(untracked_components(Path(temporary)), [])
+
+    def test_inventory_row_of_an_untracked_component_says_so(self) -> None:
+        rows = api_inventory(API_ROWS, "DEMO_Host\tFunction\tDEMO_ProcessId\n"
+                                       "# SIG\tDEMO_Host\tFunction\tDEMO_ProcessId\t"
+                                       "Public Function DEMO_ProcessId() As Long\n")
+        with repository(api_files(inventory=rows)) as root:
+            findings, _, _, _ = check_vba_public_api.check(root)
+            self.assertEqual([str(f) for f in findings if "DEMO_Host" in str(f)][0:1],
+                             ["docs/PUBLIC_API.txt: listed declaration not in src/modules/: "
+                              "DEMO_Host\tFunction\tDEMO_ProcessId"])
+            write_untracked(root, "src/modules/DEMO_Host.bas", HOST)
+            findings, _, _, _ = check_vba_public_api.check(root)
+            texts = [str(f) for f in findings]
+            self.assertEqual(texts, ["docs/PUBLIC_API.txt: listed declaration in "
+                                     "src/modules/DEMO_Host.bas, which Git does not track, so "
+                                     "no check read it; run git add src/modules/DEMO_Host.bas: "
+                                     "DEMO_Host\tFunction\tDEMO_ProcessId"])
 
 
 if __name__ == "__main__":

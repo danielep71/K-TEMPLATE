@@ -65,6 +65,36 @@ Use only the categories an entry needs.
 
 ### Added
 
+- `AGENTS.md`, [RELEASING.md](RELEASING.md#release-records) and the
+  [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) name the same
+  milestone for a review finding: the open one with the earliest due date,
+  except that once the candidate of a release is frozen, a finding that is not
+  the fix of a failed gate goes to the next milestone, so that the milestone
+  being released can close
+  ([#618](https://github.com/danielep71/K-TEMPLATE/issues/618)). Documentation
+  only.
+- The [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) covers what a
+  trial release showed it missed. An audit repeated after the candidate is
+  frozen is an addendum on the closeout issue, and only the failure of a gate
+  changes the candidate; closeout criterion 8 and RELEASING.md cite every
+  report. For a token that cannot read notifications, the audit reads them by
+  hand in the browser or records the section as not examined. The audit also
+  checks that each bot pull request has a tracking issue where the
+  repository requires one, and that none was merged into a release branch
+  after its candidate was frozen
+  ([#617](https://github.com/danielep71/K-TEMPLATE/issues/617)). Documentation
+  only: no calculation, workbook or tool changed.
+- `docs/repo_governance/DISTRIBUTION.md` says how to read the edit history of
+  issues, pull requests, comments and reviews, which the REST API does not
+  return: GraphQL queries run with `gh api graphql` list the edited items
+  and print their revisions. The checklist item **Issues and pull requests**
+  now asks to record how many edited items and revisions were read, and the
+  guide covers the case without GraphQL: open the *edited* labels in the
+  browser, or leave the item unchecked with the reason
+  ([#616](https://github.com/danielep71/K-TEMPLATE/issues/616)). The queries
+  for issues and for revisions were run on this repository through the
+  GitHub API; the pull request query was checked for syntax and against
+  simulated responses only.
 - `tools/check_vba_layout.py`, run by **Repository integrity** as `vba-layout`,
   checks the new *Layout* section of the VBA house style on every component:
   banners of exactly 79 characters, and a header with nine fields, in order
@@ -475,6 +505,43 @@ Use only the categories an entry needs.
 
 ### Fixed
 
+- A manual run of the **Release** workflow, the rehearsal of `RELEASING.md`
+  step 6, now builds the bundle that the tag will build. On a commit whose
+  `VERSION` is the newest release of `CHANGELOG.md`, `tools/release.py bundle`
+  names it `<repository>-X.Y.Z-source.tar.gz`, with the bytes that the tag
+  `vX.Y.Z` on that commit gives, instead of naming it after the short commit.
+  The rehearsal also fails, as the tag would, on a commit that is not on the
+  default branch (the new `tools/release.py rehearse`) or where **Repository
+  integrity** did not succeed. Its run is named after the rehearsed ref, and
+  step 6 says what it checks and how it names the bundle (#615).
+- **Keep milestones issue-only** starts on a pull request again. It was
+  started by `pull_request_target`, which GitHub blocks by default in a public
+  repository, so each run on a pull request ended in `startup_failure` with no
+  job. It now uses `pull_request`, since it needs no secret. A pull
+  request from a fork or by Dependabot has a read-only token there: the job
+  warns, and the weekly or manual scan removes its milestone, as before. A test
+  fails if any workflow is started by `pull_request_target` (#610).
+- `tools/devbuild/lo_smoke.py` has a way to accept a case that calls a native
+  library, which LibreOffice cannot run and records as error 73: a project
+  lists it in `KNOWN_ERRORS` as its name and the error number. The summary then
+  names, under `accepted`, the error, the failure of the case and the
+  `harness.completeness` failure it causes, and the exit code reflects the rest
+  of the run, instead of being 1 on every run. The docstring and
+  *Early warning in LibreOffice* of `INSTALLATION.md` say how (#614).
+- *Public API inventory* says what a change to a supported function that
+  calculates nothing, such as a version or build-stamp function, a formatting
+  helper or a host query, updates in place of a calculation contract: the
+  procedure's header, with the pull request stating that it changes no
+  calculation. A function whose result is a regulatory figure, a step of one
+  or an input to one still needs a calculation contract. The house style
+  points to the same rule (#613).
+- The VBA static checks name a `.bas`, `.cls` or `.frm` file under `src/`,
+  `tests/modules/` or `examples/modules/` that Git does not track, as not
+  examined and to be added with `git add`, instead of passing without a word
+  about it. `check_vba_public_api.py` says so for a row of `docs/PUBLIC_API.txt`
+  whose component is in that state, instead of "listed declaration not in
+  src/modules/". The checks still read tracked files only; the verdict and the
+  output with every component tracked are unchanged (#612).
 - `tools/initialize_repository.py` writes no file when it only lists the
   changes, not even the bytecode of the tools it imports, as the README says
   (#464).
@@ -500,6 +567,19 @@ Use only the categories an entry needs.
   managed Actions setting that applies to the destination cannot be read,
   naming each one as unknown, instead of making every write and then asking
   you to set a value it never saw. `--check` is unchanged (#533).
+- The handover row for `tests/fixtures/` in `docs/setup/REPOSITORY_SETUP.md`
+  separates pointing `CaseIllustrativeResults` at replacement cases from
+  replacing it. For the second route it names the fixture readers and the
+  constant to remove, the `Fixtures` parameter that stays, the counts and
+  the guides to update, and that `results.json` is then an empty list that
+  the evidence policy still requires (#607). Documentation only: no Excel run.
+- Step 5 of *Optional: retire the setup tooling* in `docs/setup/REPOSITORY_SETUP.md`
+  says what `check_links.py` and `check_doc_commands.py` find (links, anchors and
+  `python tools/` commands) and lists what they miss after the setup files are
+  deleted: a row of the README, two sections of `docs/repo_governance/SETTINGS.md`,
+  a sentence of the governance README, criterion 5 of the closeout and two
+  comments. It ends with a search that leaves only the changelog and the dated
+  settings evidence (#608). Documentation only: no Excel run.
 
 ## [1.0.0] - 2026-11-11
 

@@ -43,7 +43,8 @@ checked and what you found:
       material. Commit range, pattern categories and redacted findings:
 - [ ] **Workbooks.** Each workbook ever committed was inspected as below.
 - [ ] **Issues and pull requests.** Their text, comments, edit history and
-      attachments contain no confidential material.
+      attachments contain no confidential material. Edited texts and
+      revisions scanned, and how, or what was not checked:
 - [ ] **Actions.** No workflow run log or artifact holds sensitive output.
 ```
 
@@ -124,6 +125,105 @@ and run **File → Info → Check for Issues → Inspect Document**, or unzip a
 
 The VBA project inside a workbook can differ from the exported source in the
 repository. Export the modules from the workbook itself and read them too.
+
+## 🗨️ Issues and pull requests
+
+The text of an issue, pull request, comment or review can be edited after it
+was posted, and GitHub keeps every earlier revision, which any reader can
+open from the *edited* label. A secret removed from a comment by editing it
+is still published with the revision. The REST API does not return those
+revisions; GraphQL does, as `userContentEdits`. With the `gh` CLI signed in
+to an account that can read the repository, the commands below list the
+edited items and then print their revisions. Replace `OWNER` and `REPO`.
+
+List every edited issue, pull request, comment, review and review comment,
+one per line as *kind*, *number* and *node id*:
+
+```sh
+ISSUES='query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    issues(first: 20, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number id lastEditedAt
+        comments(first: 50) { totalCount nodes { id lastEditedAt } }
+      }
+    }
+  }
+}'
+PULLS='query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(first: 10, after: $endCursor) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number id lastEditedAt
+        comments(first: 50) { totalCount nodes { id lastEditedAt } }
+        reviews(first: 20) {
+          totalCount
+          nodes {
+            id lastEditedAt
+            comments(first: 50) { totalCount nodes { id lastEditedAt } }
+          }
+        }
+      }
+    }
+  }
+}'
+gh api graphql --paginate -f owner=OWNER -f name=REPO -f query="$ISSUES" --jq '
+  .data.repository.issues.nodes[] | . as $i
+  | (select(.lastEditedAt) | "issue\t#\(.number)\t\(.id)"),
+    (.comments.nodes[] | select(.lastEditedAt) | "comment\t#\($i.number)\t\(.id)"),
+    (select(.comments.totalCount > 50) | "TRUNCATED\t#\(.number)")' > edited.tsv
+gh api graphql --paginate -f owner=OWNER -f name=REPO -f query="$PULLS" --jq '
+  .data.repository.pullRequests.nodes[] | . as $p
+  | (select(.lastEditedAt) | "pull request\t#\(.number)\t\(.id)"),
+    (.comments.nodes[] | select(.lastEditedAt) | "comment\t#\($p.number)\t\(.id)"),
+    (.reviews.nodes[]
+      | (select(.lastEditedAt) | "review\t#\($p.number)\t\(.id)"),
+        (.comments.nodes[] | select(.lastEditedAt) | "review comment\t#\($p.number)\t\(.id)"),
+        (select(.comments.totalCount > 50) | "TRUNCATED\t#\($p.number) review")),
+    (select(.comments.totalCount > 50 or .reviews.totalCount > 20) | "TRUNCATED\t#\(.number)")' >> edited.tsv
+```
+
+A `TRUNCATED` line names an issue or pull request with more comments or
+reviews than one page holds: open it and read it in the browser, or page the
+query further. Print the revisions of every other listed item; an item with
+more than 100 revisions prints a `TRUNCATED` line of its own, and the
+revisions after the first 100 are read in the browser:
+
+```sh
+NODE='query($id: ID!) {
+  node(id: $id) {
+    ... on Comment {
+      userContentEdits(first: 100) { totalCount nodes { editedAt diff } }
+    }
+  }
+}'
+awk -F'\t' '$1 != "TRUNCATED" {print $3}' edited.tsv | while read -r ID; do
+  gh api graphql -f id="$ID" -f query="$NODE" \
+    --jq '.data.node.userContentEdits
+      | (select(.totalCount > 100) | "TRUNCATED: only 100 of \(.totalCount) revisions"),
+        "revisions: \(.totalCount)",
+        (.nodes[] | "--- \(.editedAt)\n\(.diff)")'
+done
+```
+
+Read every revision and search it for the categories of the
+[history scan](#-history-scan). Run the commands in a folder outside the
+clone, so that `edited.tsv` and the output stay outside the repository: they
+hold the text you are looking for. In the checklist, record
+the date, how many items were edited by kind, how many revisions you read,
+the items that were truncated, and each finding redacted to its issue or pull
+request number and category, as the history scan does.
+
+Without GraphQL, for example in a session whose tools reach only the REST API:
+
+- open each issue and pull request in the browser and look for an *edited*
+  label beside the author's name in its description, comments and reviews;
+  select it to read the earlier revisions, and record how many you opened;
+- if that is not possible, leave the item unchecked and record that the edit
+  history was not read, and why. A tick without a recorded method is not a
+  review; an unchecked item keeps the issue open.
 
 ## 🧹 Handling a finding
 

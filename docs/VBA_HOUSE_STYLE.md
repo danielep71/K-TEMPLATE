@@ -46,7 +46,9 @@ also use `Option Private Module`. Procedures are `Private` unless another
 component calls them. `Public` does not mean supported: only the declarations
 listed under `[supported]` in [PUBLIC_API.txt](PUBLIC_API.txt) are the
 supported API, and a change to one updates the inventory, its contract and its
-tests together. Every other `Public` declaration under `src/` is listed under
+tests together; for a function that calculates nothing, the contract is its
+[header](#layout), as [Public API inventory](REPOSITORY_STRUCTURE.md#public-api-inventory)
+says. Every other `Public` declaration under `src/` is listed under
 `[project-public]`, so making a member `Public` is a reviewed change.
 
 - Declare array bounds explicitly; never use `Option Base`.
@@ -359,6 +361,15 @@ comments unchanged, while a change to a statement needs a new Excel run.
 `python tools/check_vba_source.py`; with no VBA source, each passes and says
 it examined no component. The call check is advisory: **Repository
 integrity** reports its findings as a warning, not a failure.
+
+The checks read only the files Git tracks, staged ones included. A new
+component under `src/`, `tests/modules/` or `examples/modules/` is examined
+after `git add`, not before. Until then each check prints a line such as
+`NOTE: src/modules/DEMO_Host.bas is not tracked, so it was not examined; run
+git add src/modules/DEMO_Host.bas`, which never changes its verdict, and
+`check_vba_public_api.py` says so for a row of
+[PUBLIC_API.txt](PUBLIC_API.txt) whose component is in that state. An ignored
+file stays out.
 
 | Check | Enforces |
 | --- | --- |

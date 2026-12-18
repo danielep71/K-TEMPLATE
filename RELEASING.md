@@ -61,7 +61,9 @@ the next open milestone, the one after milestone N, never of N itself.
 `verify-published --milestone N` passes only once milestone N is closed with
 no open issue, and **Issue triage** rejects an open issue in a closed
 milestone; records filed under N could then never be completed or closed.
-Open the next milestone first if there is none. Milestone N closes in step 7,
+Open the next milestone first if there is none. For the same reason, an issue
+that records a finding after the candidate is frozen, and is not the fix of a
+failed gate, is filed under the next milestone too. Milestone N closes in step 7,
 before the GitHub Release is published, once its closeout checklist is
 complete for the candidate; the checklist's first criterion is that every
 issue of N is closed.
@@ -94,9 +96,9 @@ A version may be published only when:
 5. the [distribution review](docs/repo_governance/DISTRIBUTION.md) for the
    release is recorded and closed;
 6. the [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) was run before
-   the candidate was frozen, its report is on the milestone closeout issue,
-   and each of its findings is fixed, tracked in an issue or accepted as a
-   deviation;
+   the candidate was frozen, its report, and that of any audit repeated after
+   the freeze, is on the milestone closeout issue, and each of their findings
+   is fixed, tracked in an issue or accepted as a deviation;
 7. the annotated tag targets the candidate; and
 8. the checks after publication pass.
 
@@ -109,7 +111,8 @@ Start with the [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) of the
 repository's issues, pull requests, review discussions and notifications, and
 post its report on the milestone closeout issue. Fix its findings through task
 pull requests before step 2 freezes the candidate, or track each in an issue
-and record it as a deviation.
+and record it as a deviation. An audit repeated after the freeze follows
+[its own rules](docs/release/MAINTENANCE_AUDIT.md).
 
 ### 1. Finalize the changelog and `VERSION`
 
@@ -332,9 +335,24 @@ notes. A private repository attests only on GitHub Enterprise Cloud, with the
 repository variable `RELEASE_ATTESTATIONS` set to `enabled`. Without the
 variable, the draft is created without an attestation, and its notes say so.
 With the variable but without Enterprise Cloud, the attestation fails and no
-draft is created: leave the variable unset there. To rehearse before tagging,
-run the workflow by hand on the candidate's ref: it checks the changelog and
-builds the bundle as an artifact, with no attestation and no release.
+draft is created: leave the variable unset there.
+
+To rehearse before tagging, run the workflow by hand with the candidate's
+commit, or a ref that points at it, as its input; the run is named
+`Release — rehearsal of <ref>`. It creates no attestation and no release. It
+runs the checks of the list above that need no tag, and fails if any fails:
+
+- the commit is on the default branch, so integrate the candidate first;
+- `CHANGELOG.md` passes `tools/check_changelog.py`;
+- **Repository integrity** succeeded on the commit.
+
+It then builds the bundle and `SHA256SUMS` as an artifact. When `VERSION` at
+the commit is the newest release of `CHANGELOG.md`, as after step 1, the
+bundle is `<repository>-X.Y.Z-source.tar.gz`, byte for byte the one that the
+tag `vX.Y.Z` on the same commit will build, so its SHA-256 is the one the
+release will publish. Otherwise the bundle is named after the short commit,
+and no tag can be made there yet. `python tools/release.py rehearse <ref>
+--default-branch main` prints which name applies.
 
 ### 7. Publish and verify
 

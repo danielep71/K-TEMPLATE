@@ -14,6 +14,20 @@ documentation change is fixed through a task pull request before the
 candidate is frozen, or tracked in an issue and accepted as a deviation in the
 closeout record.
 
+An audit run again after the candidate is frozen, for example because the tag
+waits for the [distribution review](../repo_governance/DISTRIBUTION.md), does
+not replace the first one:
+
+- Post its report as an addendum comment on the same closeout issue.
+- A finding that is a failed gate of [RELEASING.md](../../RELEASING.md) is
+  fixed as step 2 describes: the new merge commit becomes the candidate, and
+  the evidence is produced again for it. The release branch takes no other
+  change.
+- Any other finding becomes an issue under the next milestone, as the
+  [release records](../../RELEASING.md#release-records) file theirs, or a
+  deviation that the closeout record names.
+- Closeout criterion 8 cites every report.
+
 ## 🧭 Rules
 
 - **Read first.** Read the repository's governance and contribution rules
@@ -87,6 +101,12 @@ statements about the implementation, the tests or the review status.
 
 - Check review evidence against the commit SHA it names. Keep self-review,
   automated review, CI and manual testing apart.
+- Check every pull request opened by a bot. It is linked to a tracking issue
+  that carries the milestone, as the
+  [issue rules](../repo_governance/ISSUE_LABELS.md) require, unless this
+  repository's rules exempt it. None was merged into a release branch after
+  its candidate was frozen, unless as the fix of a failed gate. Report each
+  one that fails either check.
 - Correct a comment written on my behalf where it is wrong. A statement that
   was accurate when written stays; add what changed later instead of
   rewriting it.
@@ -102,6 +122,13 @@ Read every one of my GitHub notifications for this repository, with the discussi
 review threads it links.
 
 - Handle what this audit covers.
+- Reading them through the REST API needs a user token: a GitHub App or
+  integration token gets a 403 "Resource not accessible by integration". When
+  the token cannot read them, read them by hand at
+  [github.com/notifications](https://github.com/notifications), filtered by
+  this repository, and say in the report that you did. If you cannot, record
+  this section as not examined, with the reason, and do not claim a complete
+  audit.
 - Mark a notification done only when no action remains, or its action is
   complete.
 - Leave an actionable or blocked notification pending, and say in the report
@@ -136,6 +163,8 @@ Post one comment on the closeout issue with:
 - the notifications marked done, and those left pending with what remains;
 - the unresolved findings, with the issue that tracks each, and the
   recommended next actions;
-- every access limit, and every item not examined.
+- every access limit, how the notifications were read, and every item not
+  examined;
+- whether the audit ran before or after the candidate was frozen.
 
 Keep verified facts apart from assumptions.

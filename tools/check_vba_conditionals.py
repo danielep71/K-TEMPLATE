@@ -377,9 +377,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
-    findings, components = check(args.root.resolve())
+    root = args.root.resolve()
+    findings, components = check(root)
     return report("vba-conditionals", findings, f"{components} VBA component(s), "
-                  f"environments {', '.join(ENVIRONMENTS)}")
+                  f"environments {', '.join(ENVIRONMENTS)}", root=root)
 
 
 if __name__ == "__main__":

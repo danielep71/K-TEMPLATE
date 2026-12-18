@@ -292,8 +292,76 @@ class ReleaseTest(unittest.TestCase):
                          f"{digest}  project-1.2.0-source.tar.gz\n")
         with gzip.open(first[0]) as packed, tarfile.open(fileobj=io.BytesIO(packed.read())) as tar:
             self.assertIn("project-1.2.0/CHANGELOG.md", tar.getnames())
-        other = release.bundle(self.root, "HEAD", "project", self.root.parent / "three")
-        self.assertEqual(other[0].name, f"project-{self.sha[:12]}-source.tar.gz")
+
+    def test_a_rehearsal_of_a_prepared_commit_builds_the_bundle_of_its_tag(self) -> None:
+        # HEAD's VERSION is the newest dated release, so a rehearsal of HEAD, or of
+        # its full commit, writes the bytes that the tag on the same commit writes.
+        rehearsed = [release.bundle(self.root, ref, "project", self.root.parent / folder)
+                     for ref, folder in (("HEAD", "head"), (self.sha, "sha"))]
+        self.tag()
+        tagged = release.bundle(self.root, "v1.2.0", "project", self.root.parent / "tag")
+        for files in rehearsed:
+            self.assertEqual([path.name for path in files],
+                             ["project-1.2.0-source.tar.gz", "SHA256SUMS"])
+            self.assertEqual(files[0].read_bytes(), tagged[0].read_bytes())
+            self.assertEqual(files[1].read_bytes(), tagged[1].read_bytes())
+
+    def test_a_rehearsal_of_an_unprepared_commit_is_named_after_its_short_commit(
+            self) -> None:
+        for files in ({"VERSION": "1.3.0\n"},
+                      {"CHANGELOG.md": CHANGELOG.replace(
+                          "## [1.2.0] - 2026-11-02", "## [1.3.0] - 2026-12-01\n\n"
+                          "### Fixed\n\n- Later.\n\n## [1.2.0] - 2026-11-02")}):
+            with self.subTest(files=list(files)):
+                self.commit(files)
+                head = git(self.root, "rev-parse", "HEAD").strip()
+                built = release.bundle(self.root, "HEAD", "project",
+                                       self.root.parent / head[:12])
+                self.assertEqual(built[0].name, f"project-{head[:12]}-source.tar.gz")
+                git(self.root, "reset", "-q", "--hard", self.sha)
+        git(self.root, "rm", "-q", "VERSION")
+        git(self.root, "commit", "-qm", "Drop VERSION")
+        head = git(self.root, "rev-parse", "HEAD").strip()
+        built = release.bundle(self.root, "HEAD", "project", self.root.parent / "none")
+        self.assertEqual(built[0].name, f"project-{head[:12]}-source.tar.gz")
+
+    def test_a_rehearsal_needs_a_commit_on_the_default_branch(self) -> None:
+        problems, note = release.rehearse(self.root, "HEAD", "main")
+        self.assertEqual(problems, [])
+        self.assertEqual(note, "the bundle is named after VERSION 1.2.0, with the bytes the "
+                               f"tag v1.2.0 on {self.sha[:12]} will build")
+        git(self.root, "switch", "-q", "-c", "side")
+        self.commit({"README.md": "side\n"})
+        head = git(self.root, "rev-parse", "HEAD").strip()
+        problems, _ = release.rehearse(self.root, "HEAD", "main")
+        self.assertEqual(problems, [f"HEAD ({head[:12]}) is not on origin/main; a tag there "
+                                    "would fail"])
+
+    def test_a_rehearsal_says_when_no_tag_can_be_made_yet(self) -> None:
+        self.commit({"VERSION": "1.3.0\n"})
+        git(self.root, "push", "-q", "origin", "main")
+        head = git(self.root, "rev-parse", "HEAD").strip()
+        problems, note = release.rehearse(self.root, "HEAD", "main")
+        self.assertEqual(problems, [])
+        self.assertIn(f"named after the short commit {head[:12]}", note)
+        self.assertIn("no tag can be made there yet", note)
+
+    def test_main_reports_a_rehearsal(self) -> None:
+        git(self.root, "switch", "-q", "-c", "side")
+        self.commit({"README.md": "side\n"})
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(release.main(["--root", str(self.root), "rehearse", "main",
+                                           "--default-branch", "main"]), 0)
+            self.assertEqual(release.main(["--root", str(self.root), "rehearse", "side",
+                                           "--default-branch", "main"]), 1)
+            self.assertEqual(release.main(["--root", str(self.root), "rehearse", "no-such-ref",
+                                           "--default-branch", "main"]), 1)
+        printed = output.getvalue()
+        self.assertIn("NOTE: the bundle is named after VERSION 1.2.0", printed)
+        self.assertIn("release-rehearse: PASS (main)", printed)
+        self.assertIn("is not on origin/main; a tag there would fail", printed)
+        self.assertIn("release-rehearse: FAIL (side)", printed)
+        self.assertIn("release-rehearse: FAIL (no-such-ref)", printed)
 
     def test_verify_published_reads_the_bundle_and_checksums_that_bundle_writes(
             self) -> None:
@@ -909,10 +977,32 @@ class WorkflowTest(unittest.TestCase):
     def test_the_workflow_calls_the_tool_it_is_tested_with(self) -> None:
         text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         for command in ("python tools/release.py verify", "python tools/release.py integrity",
+                        "python tools/release.py rehearse",
                         "python tools/release.py bundle", "python tools/release.py notes",
                         "gh release create \"$TAG\" --draft --verify-tag"):
             with self.subTest(command=command):
                 self.assertIn(command, text)
+
+    @unittest.skipIf(yaml is None, "needs PyYAML from .github/requirements.txt")
+    def test_a_manual_run_checks_what_a_tag_checks_without_a_tag(self) -> None:
+        assert yaml is not None
+        workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml")
+                                  .read_text(encoding="utf-8"))
+        self.assertIn("inputs.ref", workflow["run-name"])
+        self.assertIn("github.ref_name", workflow["run-name"])
+        steps = {step["name"]: step for step in workflow["jobs"]["verify"]["steps"]}
+        rehearsal = steps["Check the rehearsed commit"]
+        self.assertEqual(rehearsal["if"], "github.event_name == 'workflow_dispatch'")
+        self.assertIn("python tools/release.py rehearse HEAD --default-branch", rehearsal["run"])
+        # Repository integrity is required on every run, the rehearsal included.
+        integrity = steps["Require Repository integrity on the commit"]
+        self.assertNotIn("if", integrity)
+        self.assertIn("python tools/release.py integrity", integrity["run"])
+        # The bundle of a rehearsal is built from the checked-out commit.
+        build = workflow["jobs"]["build"]["steps"]
+        self.assertIn("'HEAD'", next(step for step in build
+                                     if step["name"] == "Build the bundle and its checksums")
+                      ["env"]["REF"])
 
     @unittest.skipIf(yaml is None, "needs PyYAML from .github/requirements.txt")
     def test_a_repository_without_attestations_still_gets_its_draft(self) -> None:

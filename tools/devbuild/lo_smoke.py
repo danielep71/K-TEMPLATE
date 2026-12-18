@@ -28,7 +28,20 @@ valid VBA differently in known ways:
   TEST_Harness.Echo;
 - Application.Build does not exist, so ENVIRONMENT has an empty build;
 - after a call that raised under On Error Resume Next, Err.Number reads 0,
-  so the assertions on raised errors fail (KNOWN_FAILURES below).
+  so the assertions on raised errors fail (KNOWN_FAILURES below);
+- a call to a native library, such as a Windows DLL that a Declare imports,
+  raises error 73 (Not implemented), so the case that makes it records that
+  error (KNOWN_ERRORS below).
+
+A project whose suite calls a native library lists each such case in
+KNOWN_ERRORS as its name and the error number. The summary then lists, under
+"accepted", the error line, the "<case>.unexpected-error" failure that follows
+it, and the "harness.completeness" failure that the case causes by not
+reaching its assertions; none of them is "unexpected", so the exit code
+reflects the rest of the run. A "harness.completeness" failure is accepted
+only in a run log that holds a known error, and it then also covers a case
+or assertion missing for another reason in that same log: read the summary's
+"accepted" lines to see what the early warning did not check.
 """
 
 from __future__ import annotations
@@ -37,6 +50,7 @@ import argparse
 import importlib
 import importlib.util
 import json
+import re
 import shutil
 import socket
 import subprocess
@@ -65,6 +79,11 @@ KNOWN_FAILURES = frozenset({
     "cleanup-each-restoration-failure/screen-cleanup-error",
     "cleanup-only-failure/cleanup-error",
 })
+# Cases that raise an error in LibreOffice only, because they call a native
+# library that it cannot load, as (case, error number): ("process-id", 73) for
+# a case named process-id that calls a Windows DLL. The example suite calls
+# none, so the set is empty until a project's suite does.
+KNOWN_ERRORS: frozenset[tuple[str, int]] = frozenset()
 # The failure each deliberate failure mode is designed to produce, by mode.
 DESIGNED = {"INJECTED_FAILURE": frozenset({"exact-double/half-plus-quarter"}),
             "SKIPPED_CASE": frozenset({"harness.completeness"})}
@@ -240,7 +259,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         summary["logs"] = read_logs(folder, policy)
         summary["results"] = read_results(folder, policy.results)
-    summary["unexpected"] = unexpected(summary["logs"], designed(policy))  # type: ignore[arg-type]
+    summary["unexpected"], summary["accepted"] = triage(
+        summary["logs"], designed(policy))  # type: ignore[arg-type]
     if not isinstance(summary["results"], dict) or summary["results"].get("kind") != "test-results":
         summary["unexpected"].append(f"{policy.results}: not written as a test-results file")  # type: ignore[attr-defined]
     summary["note"] = "LibreOffice is not a supported host; this is never Excel evidence"
@@ -248,20 +268,56 @@ def main(argv: list[str] | None = None) -> int:
     return 1 if summary["unexpected"] else 0
 
 
-def unexpected(logs: dict[str, Any], expected: Mapping[str, frozenset[str]]) -> list[str]:
-    """Failures and errors that LibreOffice is not known to cause, and missing logs;
-    ``expected`` holds, by log, the failures a deliberate failure mode produces."""
-    found = []
+ERROR_NUMBER = re.compile(r"\bnumber=(-?\d+)")
+UNEXPECTED_ERROR = ".unexpected-error"
+COMPLETENESS = "harness.completeness"
+
+
+def error_pair(identifier: str, line: str) -> tuple[str, int] | None:
+    """The (case, error number) that an ERROR or FAILURE line names, or None."""
+    found = ERROR_NUMBER.search(line)
+    return (identifier, int(found.group(1))) if found else None
+
+
+def triage(logs: dict[str, Any], expected: Mapping[str, frozenset[str]],
+           ) -> tuple[list[str], list[str]]:
+    """Split the failures and errors of the logs into the unexpected ones, with
+    the missing logs, and the accepted ones, as ``(unexpected, accepted)``.
+
+    ``expected`` holds, by log, the failures a deliberate failure mode produces.
+    An ERROR line is accepted when KNOWN_ERRORS lists its case and number, and
+    so is the ``<case>.unexpected-error`` failure of the same pair. A
+    ``harness.completeness`` failure is accepted only in a log that holds such
+    an error, since that case stops before its assertions.
+    """
+    unexpected: list[str] = []
+    accepted: list[str] = []
     for name, content in logs.items():
         if content is None:
-            found.append(f"{name}: not written")
-        elif isinstance(content, dict):
-            for line in content["failures"]:
-                key, _, rest = line.partition("=")
-                identifier = rest.split(";", 1)[0]
-                if key == "ERROR" or identifier not in KNOWN_FAILURES | expected.get(name, set()):
-                    found.append(f"{name}: {line}")
-    return found
+            unexpected.append(f"{name}: not written")
+            continue
+        if not isinstance(content, dict):
+            continue
+        known = {pair for line in content["failures"] if line.startswith("ERROR=")
+                 and (pair := error_pair(line.partition("=")[2].split(";", 1)[0], line))
+                 in KNOWN_ERRORS}
+        for line in content["failures"]:
+            key, _, rest = line.partition("=")
+            identifier = rest.split(";", 1)[0]
+            if key == "ERROR":
+                if error_pair(identifier, line) in known:
+                    accepted.append(f"{name}: {line}")
+                else:
+                    unexpected.append(f"{name}: {line}")
+            elif identifier in KNOWN_FAILURES | expected.get(name, set()):
+                continue
+            elif (identifier.endswith(UNEXPECTED_ERROR)
+                  and error_pair(identifier[:-len(UNEXPECTED_ERROR)], line) in known) \
+                    or (identifier == COMPLETENESS and known):
+                accepted.append(f"{name}: {line}")
+            else:
+                unexpected.append(f"{name}: {line}")
+    return unexpected, accepted
 
 
 if __name__ == "__main__":
