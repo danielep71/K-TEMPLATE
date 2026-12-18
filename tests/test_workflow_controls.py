@@ -19,6 +19,7 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+from datetime import datetime, timezone
 from email.message import Message
 from pathlib import Path
 from urllib.error import HTTPError
@@ -383,10 +384,10 @@ class WorkflowControlTests(unittest.TestCase):
                 runs = [step.get('run') for step in documents[name]['jobs'][job_id]['steps']]
                 self.assertIn(command, runs)
 
-    def test_scans_run_weekly_off_the_hour(self):
+    def test_scans_run_off_the_hour(self):
         # A weekly cron names one weekday; a daily one has * there.
         documents = workflows()
-        for name in ('labels-drift.yml', 'pr-milestones.yml'):
+        for name, daily in (('labels-drift.yml', False), ('pr-milestones.yml', True)):
             with self.subTest(workflow=name):
                 crons = [entry['cron'] for entry in documents[name]['on']['schedule']]
                 self.assertEqual(len(crons), 1, crons)
@@ -395,7 +396,14 @@ class WorkflowControlTests(unittest.TestCase):
                 self.assertRegex(minute, r'^\d{1,2}$')
                 self.assertRegex(hour, r'^\d{1,2}$')
                 self.assertEqual((day, month), ('*', '*'))
-                self.assertRegex(weekday, r'^[0-6]$', f'{name} must run weekly: {crons[0]}')
+                if daily:
+                    self.assertEqual(weekday, '*', f'{name} must run daily: {crons[0]}')
+                else:
+                    self.assertRegex(weekday, r'^[0-6]$', f'{name} must run weekly: {crons[0]}')
+
+    def test_milestone_scan_runs_daily_at_0317_utc(self):
+        document = workflows()['pr-milestones.yml']
+        self.assertEqual(document['on']['schedule'], [{'cron': '17 3 * * *'}])
 
     def test_label_pruning_sees_pull_requests(self):
         # Without pull-requests: read the issues API omits pull requests, so a
@@ -461,12 +469,42 @@ class WorkflowControlTests(unittest.TestCase):
         job = document['jobs']['reconcile']
         self.assertEqual(job['permissions'], {'issues': 'read', 'pull-requests': 'write'})
         self.assertIn('github.event.repository.default_branch', job['if'])
-        self.assertIn("github.event_name == 'pull_request' ||", job['if'])
+        self.assertIn("github.event_name == 'schedule'", job['if'])
         self.assertEqual(len(job['steps']), 1)
         step = job['steps'][0]
         self.assertEqual(set(step), {'name', 'env', 'run'})
         self.assertEqual(step['env'], {'GH_TOKEN': '${{ github.token }}'})
         self.assertNotIn('${{', step['run'])
+
+    def test_milestone_workflow_leaves_fork_pull_requests_to_the_scan(self):
+        # Only a pull request whose head is in this repository is handled by its
+        # event, and only by a job that holds a write token. The scan covers the rest.
+        document = workflows()['pr-milestones.yml']
+        same_repository = ("github.event_name == 'pull_request' && "
+                           "github.event.pull_request.head.repo.full_name == github.repository")
+        for job_id in ('reconcile', 'watch'):
+            with self.subTest(job=job_id):
+                condition = ' '.join(str(document['jobs'][job_id]['if']).split())
+                self.assertIn(same_repository, condition)
+                self.assertNotIn("github.event_name == 'pull_request' ||", condition)
+
+    def test_milestone_workflow_watches_the_scheduled_runs_with_a_read_token(self):
+        document = workflows()['pr-milestones.yml']
+        self.assertEqual(set(document['jobs']), {'reconcile', 'watch'})
+        job = document['jobs']['watch']
+        self.assertEqual(job['permissions'], {'actions': 'read'})
+        self.assertIn("github.event_name != 'schedule'", job['if'])
+        self.assertEqual(len(job['steps']), 1)
+        step = job['steps'][0]
+        self.assertEqual(set(step), {'name', 'env', 'run'})
+        self.assertEqual(step['env'], {'GH_TOKEN': '${{ github.token }}'})
+        self.assertNotIn('${{', step['run'])
+        self.assertNotIn('uses', step)
+
+    def test_milestone_workflow_has_no_checkout_and_no_secret(self):
+        text = (WORKFLOWS / 'pr-milestones.yml').read_text(encoding='utf-8')
+        self.assertNotIn('actions/checkout', text)
+        self.assertNotIn('secrets.', text)
 
     def test_no_workflow_is_started_by_pull_request_target(self):
         # GitHub blocks the event by default in a public repository, so such a
@@ -780,18 +818,32 @@ class WorkflowControlTests(unittest.TestCase):
         self.assertEqual(len(pins), 1, f'CodeQL action steps use different pins: {pins}')
 
 
-def milestone_script():
-    run = workflows()['pr-milestones.yml']['jobs']['reconcile']['steps'][0]['run']
+def milestone_script(job='reconcile'):
+    run = workflows()['pr-milestones.yml']['jobs'][job]['steps'][0]['run']
     return run.split("<<'PY'\n", 1)[1].rsplit('PY', 1)[0]
 
 
+DENIED = 'Resource not accessible by integration'
+
+
+def http_error(code, body, headers=None):
+    message = Message()
+    for name, value in (headers or {}).items():
+        message[name] = value
+    return HTTPError('https://api.github.com/repos/o/r/issues/6', code, 'refused', message,
+                     io.BytesIO(json.dumps({'message': body}).encode()))
+
+
 class FakeGitHub:
-    def __init__(self, pulls, issues=(), *, read_only=False, sticky=False, unpersisted=False):
+    def __init__(self, pulls, issues=(), *, read_only=False, sticky=False, unpersisted=False,
+                 refuse=None):
         self.items = {pull['number']: dict(pull, pull_request={}) for pull in pulls}
         self.items.update({issue['number']: dict(issue) for issue in issues})
         self.patches = []
         self.requests = []
-        self.read_only = read_only  # every PATCH is refused with HTTP 403
+        # Every PATCH is refused: with the 403 of a read-only token, or with the
+        # given (status, message, headers).
+        self.refuse: tuple[int, str, dict[str, str]] | None = refuse or ((403, DENIED, {}) if read_only else None)
         self.sticky = sticky  # a PATCH succeeds but the milestone stays
         # A PATCH whose response reports the change, which a later read does not show.
         self.unpersisted = unpersisted
@@ -806,8 +858,8 @@ class FakeGitHub:
             return pulls[(page - 1) * 100:page * 100]
         number = int(path.rsplit('/', 1)[1])
         if method == 'PATCH':
-            if self.read_only:
-                raise HTTPError(path, 403, 'Resource not accessible by integration', Message(), None)
+            if self.refuse:
+                raise http_error(self.refuse[0], self.refuse[1], self.refuse[2])
             self.patches.append(number)
             if self.unpersisted:
                 return dict(self.items[number], milestone=data['milestone'])
@@ -901,18 +953,282 @@ class MilestoneScriptTests(unittest.TestCase):
         self.assertIn('Scope: pull request #5.', summary)
         self.assertIn('nothing was removed', summary)
 
-    def test_a_read_only_token_on_a_pull_request_event_warns(self):
+    # The pull request events below are the payload parts the script reads.
+    def fork_event(self, number=6):
+        return {'number': number, 'pull_request': {'head': {'repo': {'full_name': 'fork/r'}}},
+                'sender': {'login': 'someone'}}
+
+    def bot_event(self, number=6):
+        return {'number': number, 'pull_request': {'head': {'repo': {'full_name': 'o/r'}}},
+                'sender': {'login': 'dependabot[bot]'}}
+
+    def own_event(self, number=6):
+        return {'number': number, 'pull_request': {'head': {'repo': {'full_name': 'o/r'}}},
+                'sender': {'login': 'someone'}}
+
+    def test_a_fork_pull_request_is_left_to_the_daily_scan(self):
         api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], read_only=True)
-        summary, printed = self.run_job(api, {'number': 6, 'pull_request': {}})
-        self.assertIn('::warning title=Milestone not removed::', printed)
+        summary, printed = self.run_job(api, self.fork_event())
+        self.assertIn('::notice title=Milestone left to the daily scan::', printed)
+        self.assertNotIn('::error', printed)
         self.assertIn('HTTP 403', summary)
-        self.assertIn('weekly scan or a manual run', summary)
+        self.assertIn('daily scan or a manual run', summary)
         self.assertIsNotNone(api.items[6]['milestone'])
+
+    def test_a_dependabot_pull_request_is_left_to_the_daily_scan(self):
+        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], read_only=True)
+        summary, printed = self.run_job(api, self.bot_event())
+        self.assertIn('::notice title=Milestone left to the daily scan::', printed)
+        self.assertIn('daily scan or a manual run', summary)
+
+    def test_the_same_refusal_on_a_pull_request_of_the_repository_fails(self):
+        # A write token was expected: a changed policy or permission, not a fork.
+        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], read_only=True)
+        published: list[str] = []
+        with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            with self.assertRaises(HTTPError):
+                self.script()['run'](api, 'o/r', self.own_event(), published.append)
+        self.assertIn('::error title=Milestone change failed (authorization failure)::', out.getvalue())
+        self.assertIn(DENIED, out.getvalue())
+        self.assertEqual(published, [], 'a failure is never published as a deferral')
+
+    def test_a_refusal_for_another_reason_on_a_fork_pull_request_fails(self):
+        # Only the read-only-token refusal is expected, not any 403.
+        refusals: list[tuple[int, str, dict[str, str]]] = [
+            (403, 'Must have admin rights', {}), (401, 'Bad credentials', {}),
+            (404, 'Not Found', {}), (500, 'Server Error', {})]
+        for refuse in refusals:
+            with self.subTest(refuse=refuse):
+                api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], refuse=refuse)
+                with self.assertRaises(HTTPError):
+                    self.run_job(api, self.fork_event())
+
+    def test_the_denial_is_expected_only_for_a_403(self):
+        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], refuse=(401, DENIED, {}))
+        with self.assertRaises(HTTPError):
+            self.run_job(api, self.fork_event())
+
+    def test_a_rate_limit_is_told_from_an_authorization_failure(self):
+        for refuse, kind in (((403, 'API rate limit exceeded for installation', {}), 'rate limit'),
+                             ((403, 'Forbidden', {'X-RateLimit-Remaining': '0'}), 'rate limit'),
+                             ((429, 'Too many requests', {}), 'rate limit'),
+                             ((403, 'Forbidden', {}), 'authorization failure'),
+                             ((500, 'Server Error', {}), 'request failure')):
+            with self.subTest(refuse=refuse):
+                api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], refuse=refuse)
+                with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                    with self.assertRaises(HTTPError):
+                        self.script()['run'](api, 'o/r', self.own_event(), lambda text: None)
+                self.assertIn(f'Milestone change failed ({kind})', out.getvalue())
+
+    def test_a_rate_limit_on_a_fork_pull_request_is_not_a_deferral(self):
+        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}],
+                         refuse=(403, 'API rate limit exceeded', {}))
+        with self.assertRaises(HTTPError):
+            self.run_job(api, self.fork_event())
+
+    def test_the_failure_annotation_is_one_line(self):
+        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}],
+                         refuse=(500, 'first\n::set-output name=x::y', {}))
+        with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            with self.assertRaises(HTTPError):
+                self.script()['run'](api, 'o/r', self.own_event(), lambda text: None)
+        lines = out.getvalue().splitlines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith('::error '), lines)
+
+    def test_an_error_body_that_cannot_be_read_still_fails_with_the_status(self):
+        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}])
+
+        def broken(method, path, data=None):
+            if method == 'PATCH':
+                raise HTTPError(path, 403, 'refused', Message(), None)
+            return api(method, path, data)
+        with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            with self.assertRaises(HTTPError):
+                self.script()['run'](broken, 'o/r', self.own_event(), lambda text: None)
+        self.assertIn('HTTP 403', out.getvalue())
 
     def test_a_read_only_token_fails_a_scan(self):
         api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], read_only=True)
-        with self.assertRaises(HTTPError):
-            self.run_job(api, {'schedule': '37 3 * * 5'})
+        events: list[dict[str, object]] = [{'schedule': '17 3 * * *'}, {'inputs': {}}]
+        for event in events:
+            with self.subTest(event=event):
+                with self.assertRaises(HTTPError):
+                    self.run_job(api, event)
+
+    def test_a_scan_covers_closed_and_merged_pull_requests_and_is_idempotent(self):
+        pulls = [{'number': 1, 'state': 'open', 'milestone': {'title': 'v1'}},
+                 {'number': 2, 'state': 'closed', 'milestone': {'title': 'v1'}},
+                 {'number': 3, 'state': 'closed', 'merged_at': '2026-01-01T00:00:00Z',
+                  'milestone': {'title': 'v2'}},
+                 {'number': 4, 'state': 'open', 'milestone': None}]
+        api = FakeGitHub(pulls)
+        summary, _ = self.run_job(api, {'schedule': '17 3 * * *'})
+        self.assertEqual(api.patches, [1, 2, 3])
+        self.assertIn('| #3 | v2 |', summary)
+        self.assertTrue(any('state=all' in path for _, path in api.requests))
+        again, _ = self.run_job(api, {'schedule': '17 3 * * *'})
+        self.assertEqual(api.patches, [1, 2, 3], 'a second scan changes nothing')
+        self.assertIn('nothing was removed', again)
+
+    def test_a_scan_reads_every_page(self):
+        pulls: list[dict[str, object]] = [{'number': n, 'milestone': None} for n in range(1, 251)]
+        pulls[-1]['milestone'] = {'title': 'v1'}
+        api = FakeGitHub(pulls)
+        self.run_job(api, {'schedule': '17 3 * * *'})
+        pages = [path for _, path in api.requests if path.startswith('/repos/o/r/pulls?')]
+        self.assertEqual(len(pages), 3)
+        self.assertEqual(api.patches, [250])
+
+    def test_a_scan_that_never_ends_fails(self):
+        def endless(method, path, data=None):
+            return [{'number': 1, 'milestone': None}] * 100
+        with self.assertRaisesRegex(ValueError, 'exceeded 100 pages'):
+            self.reconcile()(endless, 'o/r', {'schedule': 'x'})
+
+    def test_a_malformed_collection_fails(self):
+        with self.assertRaisesRegex(ValueError, 'Malformed'):
+            self.reconcile()(lambda method, path, data=None: {}, 'o/r', {'schedule': 'x'})
+
+
+class FakeRuns:
+    """The two reads of the watch job: the workflow, then its scheduled runs."""
+
+    def __init__(self, runs, **workflow):
+        self.workflow = dict({'state': 'active', 'created_at': '2026-01-01T00:00:00Z'}, **workflow)
+        self.runs = runs
+        self.requests = []
+
+    def __call__(self, method, path):
+        self.requests.append((method, path))
+        if '/runs?' in path:
+            return {'workflow_runs': self.runs}
+        return self.workflow
+
+
+def scheduled_run(created_at, conclusion='success', status='completed', number=1):
+    return {'created_at': created_at, 'status': status, 'conclusion': conclusion,
+            'html_url': f'https://github.com/o/r/actions/runs/{number}'}
+
+
+@unittest.skipIf(yaml is None and not os.environ.get('GITHUB_ACTIONS'),
+                 'PyYAML is not installed: python -m pip install -r .github/requirements.txt')
+class MilestoneWatchTests(unittest.TestCase):
+    NOW = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+
+    def namespace(self):
+        namespace = {'__name__': 'watch'}
+        exec(milestone_script('watch'), namespace)  # trusted: the script under test, from this repository
+        return namespace
+
+    def check(self, runs, **workflow):
+        api = FakeRuns(runs, **workflow)
+        return self.namespace()['check'](api, 'o/r', 'pr-milestones.yml', self.NOW), api
+
+    def test_a_recent_successful_run_passes(self):
+        (problems, facts), api = self.check([scheduled_run('2026-12-18T03:20:00Z')])
+        self.assertEqual(problems, [])
+        self.assertIn('2026-12-18T03:20:00Z', facts[0])
+        self.assertEqual(api.requests[1][1],
+                         '/repos/o/r/actions/workflows/pr-milestones.yml/runs?event=schedule&per_page=20')
+
+    def test_a_run_that_is_late_by_hours_still_passes(self):
+        # The previous day's run, seen just before today's has started.
+        (problems, _), _ = self.check([scheduled_run('2026-12-17T05:30:00Z')])
+        self.assertEqual(problems, [])
+
+    def test_a_run_started_many_hours_late_still_passes(self):
+        # Two runs 40 hours apart, the second seen just before the third.
+        (problems, _), _ = self.check([scheduled_run('2026-12-16T20:00:00Z')])
+        self.assertEqual(problems, [])
+
+    def test_one_dropped_run_is_tolerated(self):
+        (problems, _), _ = self.check([scheduled_run('2026-12-16T03:20:00Z')])
+        self.assertEqual(problems, [])
+
+    def test_three_missing_days_fail(self):
+        (problems, _), _ = self.check([scheduled_run('2026-12-14T03:20:00Z', number=7)])
+        self.assertEqual(len(problems), 1)
+        self.assertIn('more than 72 hours ago', problems[0])
+        self.assertIn('actions/runs/7', problems[0])
+
+    def test_no_scheduled_run_in_an_old_workflow_fails(self):
+        (problems, _), _ = self.check([])
+        self.assertEqual(len(problems), 1)
+        self.assertIn('No scheduled run exists', problems[0])
+
+    def test_no_scheduled_run_in_a_new_workflow_is_not_yet_a_failure(self):
+        (problems, facts), _ = self.check([], created_at='2026-12-18T01:00:00Z')
+        self.assertEqual(problems, [])
+        self.assertIn('No scheduled run yet', facts[0])
+
+    def test_an_unsuccessful_run_fails_with_its_conclusion(self):
+        for conclusion in ('failure', 'cancelled', 'timed_out'):
+            with self.subTest(conclusion=conclusion):
+                (problems, _), _ = self.check([scheduled_run('2026-12-18T03:20:00Z', conclusion, number=9)])
+                self.assertEqual(len(problems), 1)
+                self.assertIn(f'ended {conclusion}', problems[0])
+                self.assertIn('actions/runs/9', problems[0])
+
+    def test_a_stale_and_unsuccessful_run_reports_both(self):
+        (problems, _), _ = self.check([scheduled_run('2026-12-10T03:20:00Z', 'failure')])
+        self.assertEqual(len(problems), 2)
+
+    def test_a_run_in_progress_is_judged_by_the_last_finished_one(self):
+        runs = [scheduled_run('2026-12-18T03:20:00Z', None, 'in_progress', 2),
+                scheduled_run('2026-12-17T03:20:00Z', 'success', 'completed', 1)]
+        (problems, _), _ = self.check(runs)
+        self.assertEqual(problems, [])
+        runs[1] = scheduled_run('2026-12-17T03:20:00Z', 'failure', 'completed', 1)
+        (problems, _), _ = self.check(runs)
+        self.assertEqual(len(problems), 1)
+
+    def test_the_newest_run_counts_whatever_the_order_of_the_list(self):
+        runs = [scheduled_run('2026-12-10T03:20:00Z', 'failure', number=1),
+                scheduled_run('2026-12-18T03:20:00Z', 'success', number=2)]
+        (problems, _), _ = self.check(runs)
+        self.assertEqual(problems, [])
+
+    def test_a_disabled_workflow_fails(self):
+        for state in ('disabled_inactivity', 'disabled_manually'):
+            with self.subTest(state=state):
+                (problems, _), api = self.check([scheduled_run('2026-12-18T03:20:00Z')], state=state)
+                self.assertEqual(len(problems), 1)
+                self.assertIn(state, problems[0])
+                self.assertEqual(len(api.requests), 1, 'no run is read for a disabled workflow')
+
+    def test_main_names_the_workflow_from_its_reference_and_exits_nonzero_on_a_problem(self):
+        namespace = self.namespace()
+        calls = []
+
+        class Response(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def urlopen(request, timeout):
+            calls.append(request.full_url)
+            if '/runs?' in request.full_url:
+                return Response(json.dumps({'workflow_runs': []}).encode())
+            return Response(json.dumps({'state': 'active', 'created_at': '2020-01-01T00:00:00Z'}).encode())
+        namespace['urlopen'] = urlopen
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / 'summary.md'
+            env = {'GITHUB_REPOSITORY': 'o/r', 'GH_TOKEN': 'token', 'GITHUB_API_URL': 'https://api.example',
+                   'GITHUB_STEP_SUMMARY': str(summary),
+                   'GITHUB_WORKFLOW_REF': 'o/r/.github/workflows/pr-milestones.yml@refs/heads/main'}
+            with unittest.mock.patch.dict(os.environ, env), \
+                    unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                with self.assertRaises(SystemExit) as raised:
+                    namespace['main']()
+            text = summary.read_text(encoding='utf-8')
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(calls[0], 'https://api.example/repos/o/r/actions/workflows/pr-milestones.yml')
+        self.assertIn('::error title=Scheduled scan is not healthy::', out.getvalue())
+        self.assertIn('No scheduled run exists', text)
 
 
 def traffic_alert_script():
