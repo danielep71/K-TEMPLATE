@@ -271,6 +271,22 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- **Keep milestones issue-only** follows a written standard
+  ([`MILESTONE_WORKFLOW.md`](docs/repo_governance/MILESTONE_WORKFLOW.md)).
+  The scan of every pull request runs daily at 03:17 UTC instead of weekly,
+  and a pull request from a fork is skipped by its event, which has no write
+  token, and left to the scan. The refusal of a read-only token passes only for
+  a fork pull request or one Dependabot opened. The same HTTP 403 on a pull
+  request of this repository, a rate limit, and any other error now fail the
+  job with the status and the response, where the job used to warn on every
+  403. A second job, **Check the scheduled scan**, runs on each pull request
+  event and manual run with `actions: read`, and fails when the workflow is
+  disabled or its scheduled run is missing, older than 72 hours or
+  unsuccessful. Tests cover the triggers, the permissions, the fork skip, the
+  expected and unexpected refusals, the scan's pages and closed pull requests,
+  idempotency and the watch (#630). The new workflow reaches the default
+  branch with the integration of this release; until then the old
+  `pull_request_target` runs remain there.
 - The VBA house style separates procedures with one blank line instead of
   two, and gives each component and procedure the same nine-field header
   under banners of 79 characters; `python tools/format_vba.py` applies the
@@ -450,8 +466,7 @@ Use only the categories an entry needs.
   change Python code, the tests, the tools, the label scripts or the Python
   requirements, on pushes to the default branch and on manual dispatch; the
   `codeql-default-branch` check also requires it to run on the default
-  branch. The label-drift and pull-request milestone scans run weekly
-  instead of daily. The README's workflow table and the setup guide state
+  branch. The label-drift scan runs weekly instead of daily. The README's workflow table and the setup guide state
   when each workflow runs (#567).
 - The tests and the repository checks run faster, with the same tests and
   the same results. `tools/check_repository.py` runs the command checks in
@@ -518,9 +533,9 @@ Use only the categories an entry needs.
   started by `pull_request_target`, which GitHub blocks by default in a public
   repository, so each run on a pull request ended in `startup_failure` with no
   job. It now uses `pull_request`, since it needs no secret. A pull
-  request from a fork or by Dependabot has a read-only token there: the job
-  warns, and the weekly or manual scan removes its milestone, as before. A test
-  fails if any workflow is started by `pull_request_target` (#610).
+  request from a fork or by Dependabot has a read-only token there: the
+  daily or manual scan removes its milestone (#610, #630). A test fails if any
+  workflow is started by `pull_request_target` (#610).
 - `tools/devbuild/lo_smoke.py` has a way to accept a case that calls a native
   library, which LibreOffice cannot run and records as error 73: a project
   lists it in `KNOWN_ERRORS` as its name and the error number. The summary then

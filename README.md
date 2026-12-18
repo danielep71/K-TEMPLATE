@@ -192,7 +192,7 @@ flowchart LR
 | **Detect settings drift** | The live rulesets and the other settings a read-only token can read against `docs/setup/repository-settings.json`; the rest is listed as not checked |
 | **Issue triage** | Every open issue against the [triage rules](docs/repo_governance/ISSUE_LABELS.md#triage-rules) |
 | **Closing keywords** | The closing keywords a pull request would carry to the default branch: none into a release branch, none for an open issue in an integration |
-| **Keep milestones issue-only** | Removes any milestone set on a pull request, and lists each removal |
+| **Keep milestones issue-only** | Removes any milestone set on a pull request, lists each removal, and fails when its daily scan is missing, late or unsuccessful |
 | **Release** | Verifies the tag, builds a reproducible source bundle, attests it where the repository allows it and drafts the release; a manual run rehearses a commit before its tag |
 | **Traffic history** | Optional: collects clones and visitors for the badges above |
 
@@ -208,7 +208,7 @@ Each workflow runs on the events of its `on:` block:
 | [**Sync issue labels**](.github/workflows/labels-sync.yml) | Pushes that change `.github/labels.json`, `.github/scripts/labels-sync.mjs`, `.github/workflows/labels-sync.yml`; manual runs |
 | [**Link check**](.github/workflows/link-check.yml) | Weekly on Monday at 06:43 UTC; manual runs |
 | [**Minimum Python**](.github/workflows/minimum-python.yml) | Pull requests that change `**/*.py`, `tests/**`, `tools/**`, `.github/scripts/**`, `pyproject.toml`, `.github/requirements.txt`, `.github/workflows/minimum-python.yml`; pushes to `main`; manual runs |
-| [**Keep milestones issue-only**](.github/workflows/pr-milestones.yml) | Pushes that change `.github/workflows/pr-milestones.yml`; pull requests (opened, reopened, edited, milestoned); weekly on Friday at 03:37 UTC; manual runs |
+| [**Keep milestones issue-only**](.github/workflows/pr-milestones.yml) | Pushes that change `.github/workflows/pr-milestones.yml`; pull requests (opened, reopened, edited, milestoned); daily at 03:17 UTC; manual runs |
 | [**Release**](.github/workflows/release.yml) | Pushes of the tags `v*.*.*`; manual runs |
 | [**Repository integrity**](.github/workflows/repository-integrity.yml) | Every pull request; pushes to `main`, `release/**`; manual runs |
 | [**OpenSSF Scorecard**](.github/workflows/scorecard.yml) | Branch protection rule changes; every push; weekly on Thursday at 05:41 UTC; manual runs |
