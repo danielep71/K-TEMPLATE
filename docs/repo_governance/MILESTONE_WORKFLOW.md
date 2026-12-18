@@ -80,10 +80,11 @@ request event of this repository and on each manual run, with a token that can
 only read Actions. It fails, with the cause and a link to the run, when:
 
 - the workflow is disabled, which it reports with GitHub's state;
-- no scheduled run exists and the workflow is more than 36 hours old; a
+- no scheduled run exists and the workflow is more than 72 hours old; a
   workflow younger than that has had no chance to run yet and passes;
-- the newest scheduled run started more than 36 hours ago: a daily run is
-  late by hours at most, so a missing day shows as about 48 hours; or
+- the newest scheduled run started more than 72 hours ago: GitHub can start a
+  daily run many hours late, so two runs can be 40 hours apart, and the limit
+  tolerates that and one dropped run; the third missing day shows; or
 - the newest finished scheduled run did not succeed.
 
 The job reports a stale or failed schedule on each pull request until the

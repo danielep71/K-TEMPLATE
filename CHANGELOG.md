@@ -281,7 +281,7 @@ Use only the categories an entry needs.
   job with the status and the response, where the job used to warn on every
   403. A second job, **Check the scheduled scan**, runs on each pull request
   event and manual run with `actions: read`, and fails when the workflow is
-  disabled or its scheduled run is missing, older than 36 hours or
+  disabled or its scheduled run is missing, older than 72 hours or
   unsuccessful. Tests cover the triggers, the permissions, the fork skip, the
   expected and unexpected refusals, the scan's pages and closed pull requests,
   idempotency and the watch (#630). The new workflow reaches the default

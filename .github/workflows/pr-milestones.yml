@@ -234,8 +234,9 @@ jobs:
           from urllib.request import Request, urlopen
 
           TITLE = "## Scheduled scan of the milestone workflow"
-          # A daily run starts late by hours at most; one missed run is about 48 hours.
-          MAX_AGE = timedelta(hours=36)
+          # GitHub can start a scheduled run many hours late, so two runs can be
+          # 40 hours apart; three days tolerate that and one dropped run.
+          MAX_AGE = timedelta(hours=72)
 
           def moment(text):
               return datetime.fromisoformat(text.replace("Z", "+00:00"))

@@ -1138,10 +1138,19 @@ class MilestoneWatchTests(unittest.TestCase):
         (problems, _), _ = self.check([scheduled_run('2026-12-17T05:30:00Z')])
         self.assertEqual(problems, [])
 
-    def test_a_missing_day_fails(self):
-        (problems, _), _ = self.check([scheduled_run('2026-12-16T03:20:00Z', number=7)])
+    def test_a_run_started_many_hours_late_still_passes(self):
+        # Two runs 40 hours apart, the second seen just before the third.
+        (problems, _), _ = self.check([scheduled_run('2026-12-16T20:00:00Z')])
+        self.assertEqual(problems, [])
+
+    def test_one_dropped_run_is_tolerated(self):
+        (problems, _), _ = self.check([scheduled_run('2026-12-16T03:20:00Z')])
+        self.assertEqual(problems, [])
+
+    def test_three_missing_days_fail(self):
+        (problems, _), _ = self.check([scheduled_run('2026-12-14T03:20:00Z', number=7)])
         self.assertEqual(len(problems), 1)
-        self.assertIn('more than 36 hours ago', problems[0])
+        self.assertIn('more than 72 hours ago', problems[0])
         self.assertIn('actions/runs/7', problems[0])
 
     def test_no_scheduled_run_in_an_old_workflow_fails(self):
