@@ -155,10 +155,10 @@ python tools/check_repository.py --strict --ci --repository OWNER/REPOSITORY \
 
 `git status --short` must print nothing, `--ci` fails the run if the checks
 leave a file changed, and `test-results/integrity/report.json` must name
-`FULL_SHA` with `"dirty": false` and `"status": "pass"`; keep it with the
-certification record. Confirm that **Repository
-integrity** is green on the same SHA on the default branch, and review the
-open alerts under **Security → Code scanning**.
+`FULL_SHA` with `"dirty": false`, `"status": "pass"` and `"skipped": []`; an
+`incomplete` status is not evidence. Keep it with the certification record.
+Confirm that **Repository integrity** is green on the same SHA on the default
+branch, and review the open alerts under **Security → Code scanning**.
 
 Complete the [milestone closeout](docs/release/CLOSEOUT.md) for this
 candidate: its candidate record, file audit and settings check, and the rest

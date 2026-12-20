@@ -173,7 +173,7 @@ flowchart LR
 | Step | Tool or record | What it proves |
 | --- | --- | --- |
 | Change | Pull request, with the [final-head review](docs/repo_governance/PULL_REQUESTS.md) | The reviewed commit is the one merged |
-| Check | `python tools/check_repository.py` | Every **Repository integrity** check passes locally as in CI |
+| Check | `python tools/check_repository.py` | Every **Repository integrity** check passes locally as in CI; a skipped check makes the run INCOMPLETE, which is not evidence |
 | Build | `tools/devbuild/build_workbook.py` | The workbook comes from the source of one commit, byte for byte reproducible |
 | Run | `tools/devbuild/excel_run.py` | The harness certification ran in Excel, with a host record |
 | Evidence | `python tools/check_excel_run.py` | The run's logs and results match the commit and the evidence policy |

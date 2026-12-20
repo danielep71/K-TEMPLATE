@@ -271,6 +271,12 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- `tools/check_repository.py` ends a run with a skipped check as
+  **INCOMPLETE**, never as PASS. `report.json` and `summary.md` carry the
+  status `incomplete` and list each skipped check with its reason; the exit
+  code is still 0 without `--strict`, which makes a missing tool fail, as CI
+  does. The guides say that only a PASS is evidence
+  ([#635](https://github.com/danielep71/K-TEMPLATE/issues/635)).
 - **Keep milestones issue-only** follows a written standard
   ([`MILESTONE_WORKFLOW.md`](docs/repo_governance/MILESTONE_WORKFLOW.md)).
   The scan of every pull request runs daily at 03:17 UTC instead of weekly,

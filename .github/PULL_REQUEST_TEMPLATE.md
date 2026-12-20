@@ -43,7 +43,7 @@ define them. Otherwise replace both lines with "No calculation change". -->
 <!-- Commands and checks actually run, with results. Hosted checks run on this pull request.
 Negative controls: CONTRIBUTING.md. -->
 
-- [ ] `python tools/check_repository.py`, the local checks of CONTRIBUTING.md; name any check it skipped
+- [ ] `python tools/check_repository.py`, the local checks of CONTRIBUTING.md; name any check it skipped: it makes the run INCOMPLETE, not a pass
 - [ ] Ruff, strict mypy and actionlint pass in `Repository integrity`
 - [ ] Negative control, for a defect fix: the new or changed test fails on the defective code (a detached worktree of the base, or a mutant from `tools/make_mutant.py`) and passes on the fix. How, and the failing result:
 - [ ] Other checks specific to this change:
