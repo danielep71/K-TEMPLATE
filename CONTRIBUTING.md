@@ -150,8 +150,9 @@ python tools/check_repository.py
   `.github/workflows/repository-integrity.yml` and put it on your `PATH`. On
   Linux x86_64, first check the archive against `ACTIONLINT_LINUX_AMD64_SHA256`
   there, as CI does.
-- **Results.** A check whose tool is missing is reported as skipped. The run
-  writes a log for each check, `report.json` and `summary.md` under
+- **Results.** A check whose tool is missing is reported as skipped, and a
+  run with a skipped check ends **INCOMPLETE**, never PASS: only a PASS counts
+  as evidence, so install the missing tool and run again. The run writes a log for each check, `report.json` and `summary.md` under
   `test-results/integrity/`, which Git ignores; the docstring of
   `tools/check_repository.py` says how it runs.
 - **Exit status.** Every tool in `tools/` exits 0 when it passed, 1 when it

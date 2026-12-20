@@ -495,10 +495,40 @@ class RunTest(RepositoryTest):
         code, printed, report = self.run_checks(listed)
         self.assertEqual(code, 0)
         self.assertIn("needs-node: SKIP (node is not on PATH)", printed)
-        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["status"], "incomplete")
         code, _, report = self.run_checks(listed, strict=True)
         self.assertEqual(code, 1)
         self.assertEqual(report["status"], "fail")
+
+    def test_a_run_with_a_skipped_check_is_incomplete_and_never_pass(self) -> None:
+        self.commit()
+        ok = Check("ok", [sys.executable, "-c", "pass"])
+        skipped = Check("needs-node", ["node"], missing="node is not on PATH")
+        code, printed, report = self.run_checks([ok, skipped])
+        self.assertEqual((code, report["status"]), (0, "incomplete"))
+        self.assertEqual(report["skipped"],
+                         [{"name": "needs-node", "reason": "node is not on PATH"}])
+        self.assertIn("repository: INCOMPLETE (2 check(s), 1 skipped;", printed)
+        self.assertNotIn("repository: PASS", printed)
+        text = (self.root / "test-results/integrity/summary.md").read_text(encoding="utf-8")
+        self.assertIn("## Repository integrity: INCOMPLETE", text)
+        self.assertIn("1 check(s) did not run, so this run is not evidence", text)
+
+    def test_a_run_with_every_check_is_pass_and_lists_no_skipped_check(self) -> None:
+        self.commit()
+        code, printed, report = self.run_checks([Check("ok", [sys.executable, "-c", "pass"])])
+        self.assertEqual((code, report["status"], report["skipped"]), (0, "pass", []))
+        self.assertIn("repository: PASS (1 check(s), 0 skipped;", printed)
+        text = (self.root / "test-results/integrity/summary.md").read_text(encoding="utf-8")
+        self.assertNotIn("not evidence", text)
+
+    def test_a_failed_check_outranks_a_skipped_one(self) -> None:
+        self.commit()
+        broken = Check("broken", [sys.executable, "-c", "import sys; sys.exit(1)"])
+        skipped = Check("needs-node", ["node"], missing="node is not on PATH")
+        code, printed, report = self.run_checks([broken, skipped])
+        self.assertEqual((code, report["status"]), (1, "fail"))
+        self.assertIn("repository: FAIL (2 check(s), 1 skipped;", printed)
 
     def test_dependabot_target_branches_without_origin_are_skipped_unless_strict(self) -> None:
         self.commit({".github/dependabot.yml":

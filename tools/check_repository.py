@@ -6,9 +6,10 @@ test-results/integrity/:
 
 - one <check>.log per check, with its command and output, and those of its
   probe if it has one;
-- report.json: the commit, whether the tree is dirty, the pull request head,
-  the Python version and platform, the SHA-256 of every tracked file, and each
-  check's command, status and exit code;
+- report.json: the status (pass, incomplete or fail), the commit, whether the
+  tree is dirty, the pull request head, the Python version and platform, the
+  SHA-256 of every tracked file, each check's command, status and exit code,
+  and the skipped checks with their reasons;
 - summary.md, which --summary also appends to a file such as
   $GITHUB_STEP_SUMMARY.
 
@@ -18,7 +19,8 @@ reports the expected finding: a tool that accepts everything cannot pass.
 
 A check whose tool or GitHub context is missing is skipped and reported as
 such, as is a check that cannot reach the origin remote; --strict, which CI
-passes, makes it fail instead. An advisory check reports its findings as a
+passes, makes it fail instead. A run with a skipped check is INCOMPLETE, never
+PASS: it exits 0 without --strict, and only a PASS is evidence. An advisory check reports its findings as a
 warning and does not fail the run. --ci, which CI also passes, adds a last
 check that fails when the working tree differs from the commit, so that the
 result describes the commit and nothing a step changed. The run covers the
@@ -582,6 +584,13 @@ def tracked_hashes(root: Path) -> dict[str, str]:
             for name in names if (root / name).is_file()}
 
 
+def run_status(results: Sequence[Result]) -> str:
+    """fail if a check failed; else incomplete if one was skipped; else pass."""
+    if any(r.status == "fail" for r in results):
+        return "fail"
+    return "incomplete" if any(r.status == "skip" for r in results) else "pass"
+
+
 def build_report(context: Context, results: Sequence[Result]) -> dict[str, Any]:
     root = context.root
     return {
@@ -594,7 +603,8 @@ def build_report(context: Context, results: Sequence[Result]) -> dict[str, Any]:
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "scope": SCOPE,
-        "status": "fail" if any(r.status == "fail" for r in results) else "pass",
+        "status": run_status(results),
+        "skipped": [{"name": r.name, "reason": r.detail} for r in results if r.status == "skip"],
         "checks": [{"name": r.name, "status": r.status, "command": r.command,
                     "exit_code": r.exit_code, "detail": r.detail, "log": f"{r.name}.log"}
                    for r in results],
@@ -609,8 +619,11 @@ def summary(report: dict[str, Any]) -> str:
                                                    else ""),
              f"- Pull request head: `{report['pull_request_head']}`"
              if report["pull_request_head"] else "- Pull request head: none",
-             f"- Scope: {report['scope']}.", "",
-             "| Check | Result | Detail |", "| --- | --- | --- |"]
+             f"- Scope: {report['scope']}.", ""]
+    if report["status"] == "incomplete":
+        lines += [f"{len(report['skipped'])} check(s) did not run, so this run is not evidence: "
+                  "a PASS needs every check.", ""]
+    lines += ["| Check | Result | Detail |", "| --- | --- | --- |"]
     lines += [f"| `{check['name']}` | {marks[check['status']]} | "
               f"{check['detail'].replace('|', '/')} |" for check in report["checks"]]
     lines += ["", "Logs and `report.json`, with the SHA-256 of every tracked file, are in "
