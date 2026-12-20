@@ -11,6 +11,7 @@ Ongoing repository rules and maintenance guidance live here. One-time initializa
 | [🏷️ Issue labels](ISSUE_LABELS.md) | Label catalogue, synchronization, drift detection, and issue triage. |
 | [🔎 Pull request review](PULL_REQUESTS.md) | Final-head review before merging, and the exceptions to record. |
 | [🧷 Milestone workflow](MILESTONE_WORKFLOW.md) | The standard for keeping milestones on issues only: triggers, permissions, expected errors, the daily scan and its monitoring. |
+| [🧭 Decisions](DECISIONS.md) | The decisions of lasting effect, each with its source, and how to add one. |
 | [🧾 Excel run](EXCEL_RUN.md) | An Excel run recorded by hand, what the evidence check rejects, and when a run counts for another commit. |
 | [📈 Traffic history](TRAFFIC.md) | Optional daily traffic collection on the `traffic-history` branch, with alerts. |
 | [🚀 Repository setup](../setup/REPOSITORY_SETUP.md) | Preview, apply and verify the settings baseline, and what to keep, adapt or remove. |

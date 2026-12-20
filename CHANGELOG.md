@@ -65,6 +65,11 @@ Use only the categories an entry needs.
 
 ### Added
 
+- A [decision log](docs/repo_governance/DECISIONS.md) collects the decisions of
+  lasting effect, each with its source, and says how to add one. The governance
+  index and `ISSUE_LABELS.md` link it
+  ([#637](https://github.com/danielep71/K-TEMPLATE/issues/637)). Documentation
+  only.
 - `AGENTS.md`, [RELEASING.md](RELEASING.md#release-records) and the
   [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) name the same
   milestone for a review finding: the open one with the earliest due date,
