@@ -42,6 +42,28 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify the candidate
+        # The tree below must be the commit that the event names: HEAD for a
+        # push or a manual run, and for a pull request the merge commit whose
+        # second parent is the pull request head.
+        env:
+          CANDIDATE_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          head="$(git rev-parse HEAD)"
+          if [ "$head" != "$CANDIDATE_SHA" ]; then
+            echo "::error title=Candidate mismatch::HEAD is $head, the event names $CANDIDATE_SHA"
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            second="$(git rev-parse --verify --quiet 'HEAD^2' || true)"
+            if [ -z "$PR_HEAD_SHA" ] || [ "$second" != "$PR_HEAD_SHA" ]; then
+              echo "::error title=Candidate mismatch::the second parent of HEAD is '$second', the pull request head is '$PR_HEAD_SHA'"
+              exit 1
+            fi
+          fi
+          echo "Candidate verified: $head"
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -94,6 +116,7 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python tools/check_repository.py --strict --ci \
+            --candidate-sha "$GITHUB_SHA" --candidate-event "$GITHUB_EVENT_NAME" \
             --repository "$GITHUB_REPOSITORY" \
             --default-branch "$DEFAULT_BRANCH" \
             --template "$IS_TEMPLATE" \

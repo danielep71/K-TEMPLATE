@@ -150,13 +150,14 @@ From a clean clone of the candidate:
 git switch --detach FULL_SHA
 git status --short
 python tools/check_repository.py --strict --ci --repository OWNER/REPOSITORY \
-  --default-branch DEFAULT_BRANCH --template false
+  --default-branch DEFAULT_BRANCH --template false --candidate-sha FULL_SHA
 ```
 
 `git status --short` must print nothing, `--ci` fails the run if the checks
 leave a file changed, and `test-results/integrity/report.json` must name
-`FULL_SHA` with `"dirty": false`, `"status": "pass"` and `"skipped": []`; an
-`incomplete` status is not evidence. Keep it with the certification record.
+`FULL_SHA` with `"dirty": false`, `"candidate_verified": true`,
+`"status": "pass"` and `"skipped": []`; an `incomplete` status is not
+evidence. Keep it with the certification record.
 Confirm that **Repository integrity** is green on the same SHA on the default
 branch, and review the open alerts under **Security → Code scanning**.
 

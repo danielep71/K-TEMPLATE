@@ -639,6 +639,27 @@ class WorkflowControlTests(unittest.TestCase):
         self.assertEqual(artifact['path'], pr_analyze['output'])
         self.assertEqual(artifact['if-no-files-found'], 'error')
 
+    def test_integrity_verifies_the_candidate_before_any_check(self):
+        name, job_id = REQUIRED_JOB
+        steps = workflows()[name]['jobs'][job_id]['steps']
+        names = [step.get('name') for step in steps]
+        step = steps[names.index('Verify the candidate')]
+        # Straight after the checkout: no tool installed and no check run yet.
+        self.assertEqual(names.index('Verify the candidate'),
+                         names.index('Check out candidate') + 1)
+        self.assertEqual(step['env'], {
+            'CANDIDATE_SHA': '${{ github.sha }}',
+            'EVENT_NAME': '${{ github.event_name }}',
+            'PR_HEAD_SHA': '${{ github.event.pull_request.head.sha }}'})
+        for text in ('git rev-parse HEAD', '"$CANDIDATE_SHA"', "'HEAD^2'", '"$PR_HEAD_SHA"',
+                     'pull_request', 'exit 1'):
+            self.assertIn(text, step['run'])
+        # The run names both SHAs and the report carries the same comparison.
+        self.assertIn('the event names $CANDIDATE_SHA', step['run'])
+        run = next(step for step in steps if step.get('name') == 'Run the repository checks')
+        for argument in ('--candidate-sha "$GITHUB_SHA"', '--candidate-event "$GITHUB_EVENT_NAME"'):
+            self.assertIn(argument, run['run'])
+
     def test_integrity_runs_every_check_with_its_context(self):
         name, job_id = REQUIRED_JOB
         steps = workflows()[name]['jobs'][job_id]['steps']

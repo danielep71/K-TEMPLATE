@@ -271,6 +271,14 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- **Repository integrity** verifies that the tree it checks is the commit that
+  the event names. A step right after the checkout fails the job, naming both
+  SHAs, unless `HEAD` is `GITHUB_SHA` and, for a pull request, its second
+  parent is the pull request head. `tools/check_repository.py` repeats the
+  comparison with `--candidate-sha` and `--candidate-event`, fails the run on a
+  mismatch, and writes `candidate_verified` (`true`, `false`, or `null` when no
+  commit was given) and the problem to `report.json` and `summary.md`
+  ([#636](https://github.com/danielep71/K-TEMPLATE/issues/636)).
 - `tools/check_repository.py` ends a run with a skipped check as
   **INCOMPLETE**, never as PASS. `report.json` and `summary.md` carry the
   status `incomplete` and list each skipped check with its reason; the exit
