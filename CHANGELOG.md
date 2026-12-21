@@ -294,16 +294,22 @@ Use only the categories an entry needs.
   ([`MILESTONE_WORKFLOW.md`](docs/repo_governance/MILESTONE_WORKFLOW.md)).
   The scan of every pull request runs daily at 03:17 UTC instead of weekly,
   and a pull request from a fork is skipped by its event, which has no write
-  token, and left to the scan. The refusal of a read-only token passes only for
-  a fork pull request or one Dependabot opened. The same HTTP 403 on a pull
-  request of this repository, a rate limit, and any other error now fail the
-  job with the status and the response, where the job used to warn on every
-  403. A second job, **Check the scheduled scan**, runs on each pull request
+  token, and left to the scan. An HTTP 403 passes only on a run that the event
+  predicts as read-only: a fork pull request, or a run whose sender or actor
+  is `dependabot[bot]`. No phrase of GitHub's answer is matched, so a new
+  wording does not fail the job, and the job still sends the change, so a
+  Dependabot run whose token can write removes the milestone at once
+  ([#642](https://github.com/danielep71/K-TEMPLATE/issues/642)). A 403 on a
+  pull request of this repository, a rate limit, and any other error now fail
+  the job with the status and the response, where the job used to warn on
+  every 403. A second job, **Check the scheduled scan**, runs on each pull request
   event and manual run with `actions: read`, and fails when the workflow is
   disabled or its scheduled run is missing, older than 72 hours or
   unsuccessful. Tests cover the triggers, the permissions, the fork skip, the
   expected and unexpected refusals, the scan's pages and closed pull requests,
-  idempotency and the watch (#630). The new workflow reaches the default
+  idempotency and the watch (#630), and run the guide's comparison of this
+  refusal rule with a phrase rule and an event-only design, case by case
+  (#642). The new workflow reaches the default
   branch with the integration of this release; until then the old
   `pull_request_target` runs remain there.
 - The VBA house style separates procedures with one blank line instead of
