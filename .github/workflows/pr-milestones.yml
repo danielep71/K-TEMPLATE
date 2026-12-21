@@ -12,9 +12,10 @@ name: Keep milestones issue-only
 # blocks pull_request_target by default in a public repository, which ended
 # each run in startup_failure with no job. The job needs no secret, so
 # pull_request is enough. A pull request from a fork is skipped by the job
-# condition, and one that Dependabot opened gets a read-only token: the daily
-# scan removes their milestones. That HTTP 403 is the only refusal the job
-# accepts; every other error fails it.
+# condition, and a run that Dependabot started gets a read-only token: the
+# daily scan removes their milestones. The job still tries the change, and
+# accepts an HTTP 403 only on a run that the event predicts as read-only, by
+# the event and not by the wording of the answer; every other error fails it.
 #
 # The watch job fails when the scheduled scan is missing, late or unsuccessful.
 
@@ -129,23 +130,34 @@ jobs:
               text = " ".join((text or str(error.reason or "")).split())
               return text[:300]
 
-          def expected_denial(error, body, repository, event):
-              """True for the one refusal the job accepts.
+          DEPENDABOT = "dependabot[bot]"
+
+          def read_only(repository, event, actor):
+              """True when the event predicts a read-only token.
 
               GitHub gives a pull_request run a read-only token for a pull
-              request from a fork and for one that Dependabot opened, and
-              answers its write with HTTP 403 "Resource not accessible by
-              integration". The same answer for any other event is an
-              authorization failure.
+              request from a fork and for a run that Dependabot started. The
+              actor is the run's GITHUB_ACTOR; the sender is the event's.
               """
-              if error.code != 403 or "pull_request" not in event:
-                  return False
-              if "not accessible by integration" not in body.lower():
+              if "pull_request" not in event:
                   return False
               head = (event["pull_request"].get("head") or {}).get("repo") or {}
               fork = head.get("full_name") != repository
-              bot = (event.get("sender") or {}).get("login") == "dependabot[bot]"
+              bot = DEPENDABOT in ((event.get("sender") or {}).get("login"), actor)
               return fork or bot
+
+          def expected_denial(error, body, repository, event, actor):
+              """True for the one refusal the job accepts.
+
+              An HTTP 403 to a run that the event predicts as read-only, unless
+              it is a rate limit. The wording of the answer is not matched: a
+              change of GitHub's message must not fail the job, and a 403 for
+              another cause on such a run only defers the removal to the scan,
+              which fails on every error.
+              """
+              if error.code != 403 or not read_only(repository, event, actor):
+                  return False
+              return refusal(error, body) != "rate limit"
 
           def refusal(error, body):
               """The kind of an unexpected HTTP error, for the annotation."""
@@ -157,7 +169,7 @@ jobs:
                   return "authorization failure"
               return "request failure"
 
-          def run(request, repository, event, publish):
+          def run(request, repository, event, publish, actor=""):
               """Reconcile, then publish the job summary."""
               if "pull_request" in event:
                   scope = f"pull request #{int(event['number'])}"
@@ -168,13 +180,14 @@ jobs:
               except HTTPError as error:
                   # The body can be read once: read it here and pass it on.
                   body = body_of(error)
-                  if not expected_denial(error, body, repository, event):
+                  if not expected_denial(error, body, repository, event, actor):
                       print(f"::error title=Milestone change failed ({refusal(error, body)})::"
                             f"HTTP {error.code} for {error.url}: {body}")
                       raise
                   message = (f"The workflow token cannot change {scope}: it is a pull request from a fork "
-                             "or one that Dependabot opened, and GitHub gives its run a read-only token "
-                             "(HTTP 403). The daily scan or a manual run of this workflow removes its milestone.")
+                             "or a run that Dependabot started, and GitHub gives its run a read-only token "
+                             f"(HTTP 403: {body}). The daily scan or a manual run of this workflow "
+                             "removes its milestone.")
                   print(f"::notice title=Milestone left to the daily scan::{message}")
                   publish(f"{TITLE}\n\n{message}\n")
                   return
@@ -201,7 +214,7 @@ jobs:
                   with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
                       handle.write(text)
 
-              run(request, repository, event, publish)
+              run(request, repository, event, publish, os.environ.get("GITHUB_ACTOR", ""))
 
           if __name__ == "__main__":
               main()

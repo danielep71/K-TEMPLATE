@@ -22,6 +22,7 @@ import unittest.mock
 from datetime import datetime, timezone
 from email.message import Message
 from pathlib import Path
+from typing import Any
 from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -857,7 +858,7 @@ def http_error(code, body, headers=None):
 
 class FakeGitHub:
     def __init__(self, pulls, issues=(), *, read_only=False, sticky=False, unpersisted=False,
-                 refuse=None):
+                 refuse=None, refuse_reads=False):
         self.items = {pull['number']: dict(pull, pull_request={}) for pull in pulls}
         self.items.update({issue['number']: dict(issue) for issue in issues})
         self.patches = []
@@ -868,9 +869,13 @@ class FakeGitHub:
         self.sticky = sticky  # a PATCH succeeds but the milestone stays
         # A PATCH whose response reports the change, which a later read does not show.
         self.unpersisted = unpersisted
+        # The refusal applies to reads too, as a rate limit does.
+        self.refuse_reads = refuse_reads
 
     def __call__(self, method, path, data=None):
         self.requests.append((method, path))
+        if self.refuse and self.refuse_reads:
+            raise http_error(self.refuse[0], self.refuse[1], self.refuse[2])
         if path.startswith('/repos/o/r/pulls?'):
             match = re.search(r'[?&]page=(\d+)', path)
             assert match, path
@@ -907,11 +912,11 @@ class MilestoneScriptTests(unittest.TestCase):
                 return reconcile(*args)
         return quiet
 
-    def run_job(self, api, event):
+    def run_job(self, api, event, actor='someone'):
         """Run the job's logic; return the job summary and what it printed."""
         published: list[str] = []
         with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out:
-            self.script()['run'](api, 'o/r', event, published.append)
+            self.script()['run'](api, 'o/r', event, published.append, actor)
         return ''.join(published), out.getvalue()
 
     def test_pull_request_event_clears_only_that_pull_request(self):
@@ -1001,6 +1006,37 @@ class MilestoneScriptTests(unittest.TestCase):
         summary, printed = self.run_job(api, self.bot_event())
         self.assertIn('::notice title=Milestone left to the daily scan::', printed)
         self.assertIn('daily scan or a manual run', summary)
+        self.assertIn(DENIED, summary, 'the answer is recorded, since its wording is not matched')
+
+    def test_a_run_whose_actor_is_dependabot_is_left_to_the_daily_scan(self):
+        # GitHub decides the token by the run's actor; the sender can be someone else.
+        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], read_only=True)
+        summary, printed = self.run_job(api, self.own_event(), actor='dependabot[bot]')
+        self.assertIn('::notice title=Milestone left to the daily scan::', printed)
+        self.assertNotIn('::error', printed)
+        self.assertIsNotNone(api.items[6]['milestone'])
+
+    def test_a_dependabot_run_with_a_writable_token_removes_the_milestone(self):
+        # The event predicts a read-only token, but the job still tries the change.
+        for event, actor in ((self.bot_event(), 'dependabot[bot]'), (self.own_event(), 'dependabot[bot]')):
+            with self.subTest(event=event):
+                api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}])
+                summary, printed = self.run_job(api, event, actor)
+                self.assertEqual(api.patches, [6])
+                self.assertIsNone(api.items[6]['milestone'])
+                self.assertIn('| #6 | v1 |', summary)
+                self.assertNotIn('::notice', printed)
+
+    def test_a_changed_refusal_message_on_a_read_only_run_is_still_deferred(self):
+        # No phrase of GitHub's answer is matched: a new wording must not fail the job.
+        for message in ('Resource not accessible by GitHub Actions', 'Forbidden', 'Must have admin rights'):
+            for event in (self.fork_event(), self.bot_event()):
+                with self.subTest(message=message, event=event):
+                    api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], refuse=(403, message, {}))
+                    summary, printed = self.run_job(api, event)
+                    self.assertIn('::notice title=Milestone left to the daily scan::', printed)
+                    self.assertIn(f'HTTP 403: {{"message": "{message}"}}', summary)
+                    self.assertIsNotNone(api.items[6]['milestone'])
 
     def test_the_same_refusal_on_a_pull_request_of_the_repository_fails(self):
         # A write token was expected: a changed policy or permission, not a fork.
@@ -1013,16 +1049,21 @@ class MilestoneScriptTests(unittest.TestCase):
         self.assertIn(DENIED, out.getvalue())
         self.assertEqual(published, [], 'a failure is never published as a deferral')
 
-    def test_a_refusal_for_another_reason_on_a_fork_pull_request_fails(self):
-        # Only the read-only-token refusal is expected, not any 403.
+    def test_a_refusal_other_than_a_403_on_a_read_only_run_fails(self):
+        # Only a 403 is expected, and only on a run that the event predicts as read-only.
         refusals: list[tuple[int, str, dict[str, str]]] = [
-            (403, 'Must have admin rights', {}), (401, 'Bad credentials', {}),
-            (404, 'Not Found', {}), (500, 'Server Error', {})]
+            (401, 'Bad credentials', {}), (404, 'Not Found', {}), (500, 'Server Error', {})]
         for refuse in refusals:
-            with self.subTest(refuse=refuse):
-                api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], refuse=refuse)
-                with self.assertRaises(HTTPError):
-                    self.run_job(api, self.fork_event())
+            for event in (self.fork_event(), self.bot_event()):
+                with self.subTest(refuse=refuse, event=event):
+                    api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], refuse=refuse)
+                    with self.assertRaises(HTTPError):
+                        self.run_job(api, event)
+
+    def test_a_changed_refusal_message_on_a_pull_request_of_the_repository_fails(self):
+        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], refuse=(403, 'Forbidden', {}))
+        with self.assertRaises(HTTPError):
+            self.run_job(api, self.own_event())
 
     def test_the_denial_is_expected_only_for_a_403(self):
         api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], refuse=(401, DENIED, {}))
@@ -1042,11 +1083,16 @@ class MilestoneScriptTests(unittest.TestCase):
                         self.script()['run'](api, 'o/r', self.own_event(), lambda text: None)
                 self.assertIn(f'Milestone change failed ({kind})', out.getvalue())
 
-    def test_a_rate_limit_on_a_fork_pull_request_is_not_a_deferral(self):
-        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}],
-                         refuse=(403, 'API rate limit exceeded', {}))
-        with self.assertRaises(HTTPError):
-            self.run_job(api, self.fork_event())
+    def test_a_rate_limit_on_a_read_only_run_is_not_a_deferral(self):
+        for refuse in ((403, 'API rate limit exceeded', {}), (403, 'Forbidden', {'X-RateLimit-Remaining': '0'}),
+                       (429, 'Too many requests', {})):
+            for event in (self.fork_event(), self.bot_event()):
+                with self.subTest(refuse=refuse, event=event):
+                    api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], refuse=refuse)
+                    with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                        with self.assertRaises(HTTPError):
+                            self.script()['run'](api, 'o/r', event, lambda text: None)
+                    self.assertIn('Milestone change failed (rate limit)', out.getvalue())
 
     def test_the_failure_annotation_is_one_line(self):
         api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}],
@@ -1111,6 +1157,127 @@ class MilestoneScriptTests(unittest.TestCase):
     def test_a_malformed_collection_fails(self):
         with self.assertRaisesRegex(ValueError, 'Malformed'):
             self.reconcile()(lambda method, path, data=None: {}, 'o/r', {'schedule': 'x'})
+
+
+# The comparison of MILESTONE_WORKFLOW.md, "Choosing the refusal rule": each
+# case is a pull request with a milestone, the event, the run's actor, and what
+# the fake GitHub answers. The columns are the three designs, in the order of
+# the guide's table; each verdict is what the run does, and the milestone stays
+# on the pull request unless the verdict is "Removed".
+COMPARISON_CASES: dict[str, tuple[str, str, dict[str, Any]]] = {
+    'Pull request of this repository': ('own', 'someone', {}),
+    'Pull request from a fork': ('fork', 'someone', {'read_only': True}),
+    'Actor dependabot[bot], read-only token': ('own', 'dependabot[bot]', {'read_only': True}),
+    'Sender dependabot[bot], read-only token': ('bot', 'someone', {'read_only': True}),
+    'Dependabot run, writable token': ('bot', 'dependabot[bot]', {}),
+    'This repository, read-only token': ('own', 'someone', {'read_only': True}),
+    'Rate limit on a Dependabot run': ('bot', 'dependabot[bot]', {
+        'refuse': (403, 'API rate limit exceeded for installation', {'X-RateLimit-Remaining': '0'}),
+        'refuse_reads': True}),
+    'Changed 403 message on a Dependabot run': ('bot', 'dependabot[bot]', {
+        'refuse': (403, 'Resource not accessible by GitHub Actions', {})}),
+}
+AUTHORIZATION = 'Fails: authorization failure'
+COMPARISON = {  # case: (phrase rule, event only, event rule with a try)
+    'Pull request of this repository': ('Removed', 'Removed', 'Removed'),
+    'Pull request from a fork': ('Deferred', 'Deferred', 'Deferred'),
+    'Actor dependabot[bot], read-only token': (AUTHORIZATION, 'Deferred', 'Deferred'),
+    'Sender dependabot[bot], read-only token': ('Deferred', 'Deferred', 'Deferred'),
+    'Dependabot run, writable token': ('Removed', 'Deferred', 'Removed'),
+    'This repository, read-only token': (AUTHORIZATION, AUTHORIZATION, AUTHORIZATION),
+    'Rate limit on a Dependabot run': ('Fails: rate limit', 'Fails: rate limit', 'Fails: rate limit'),
+    'Changed 403 message on a Dependabot run': (AUTHORIZATION, 'Deferred', 'Deferred'),
+}
+
+
+@unittest.skipIf(yaml is None and not os.environ.get('GITHUB_ACTIONS'),
+                 'PyYAML is not installed: python -m pip install -r .github/requirements.txt')
+class MilestoneDesignComparisonTests(unittest.TestCase):
+    """Runs every case of the guide's comparison against the workflow's script
+    and two models of the alternatives, built from the same script: the phrase
+    rule, which accepts a 403 only when its body says "not accessible by
+    integration", and the event-only design, which never sends the change on a
+    run that the event predicts as read-only and fails on every HTTP error."""
+
+    EVENTS = {
+        'own': {'number': 6, 'pull_request': {'head': {'repo': {'full_name': 'o/r'}}}, 'sender': {'login': 'someone'}},
+        'fork': {'number': 6, 'pull_request': {'head': {'repo': {'full_name': 'fork/r'}}},
+                 'sender': {'login': 'someone'}},
+        'bot': {'number': 6, 'pull_request': {'head': {'repo': {'full_name': 'o/r'}}},
+                'sender': {'login': 'dependabot[bot]'}},
+    }
+
+    @staticmethod
+    def script():
+        namespace = {'__name__': 'milestones'}
+        exec(milestone_script(), namespace)  # trusted: the script under test, from this repository
+        return namespace
+
+    def designs(self):
+        kept = self.script()
+
+        phrase = self.script()
+
+        def phrase_rule(error, body, repository, event, actor):
+            if error.code != 403 or 'pull_request' not in event:
+                return False
+            if 'not accessible by integration' not in body.lower():
+                return False
+            head = (event['pull_request'].get('head') or {}).get('repo') or {}
+            return head.get('full_name') != repository or (event.get('sender') or {}).get('login') == 'dependabot[bot]'
+        phrase['expected_denial'] = phrase_rule
+
+        event_only = self.script()
+        event_only['expected_denial'] = lambda *args: False
+        try_change = event_only['run']
+
+        def event_run(request, repository, event, publish, actor=''):
+            if not event_only['read_only'](repository, event, actor):
+                return try_change(request, repository, event, publish, actor)
+            try:
+                item = request('GET', f"/repos/{repository}/issues/{int(event['number'])}")
+            except HTTPError as error:
+                body = event_only['body_of'](error)
+                print(f"::error title=Milestone change failed ({event_only['refusal'](error, body)})::"
+                      f"HTTP {error.code} for {error.url}: {body}")
+                raise
+            if item.get('milestone') is not None:
+                print('::notice title=Milestone left to the daily scan::read-only run')
+            publish('## Keep milestones issue-only\n\nLeft to the daily scan.\n')
+        return phrase['run'], event_run, kept['run']
+
+    def outcome(self, design, case):
+        event_name, actor, fake = COMPARISON_CASES[case]
+        api = FakeGitHub([{'number': 6, 'milestone': {'title': 'v1'}}], **fake)
+        with unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            try:
+                design(api, 'o/r', json.loads(json.dumps(self.EVENTS[event_name])), lambda text: None, actor)
+            except HTTPError:
+                kind = re.search(r'Milestone change failed \(([^)]+)\)', out.getvalue())
+                if kind is None:
+                    self.fail(out.getvalue())
+                verdict = f'Fails: {kind.group(1)}'
+            else:
+                verdict = 'Deferred' if 'left to the daily scan' in out.getvalue() else 'Removed'
+        removed = api.items[6]['milestone'] is None
+        self.assertEqual(removed, verdict == 'Removed', (case, verdict))
+        return verdict
+
+    def test_each_case_ends_as_the_comparison_says(self):
+        designs = self.designs()
+        self.assertEqual(set(COMPARISON), set(COMPARISON_CASES))
+        for case, expected in COMPARISON.items():
+            with self.subTest(case=case):
+                self.assertEqual(tuple(self.outcome(design, case) for design in designs), expected)
+
+    def test_the_guide_shows_the_same_comparison(self):
+        text = (ROOT / 'docs/repo_governance/MILESTONE_WORKFLOW.md').read_text(encoding='utf-8')
+        rows = {}
+        for line in text.splitlines():
+            cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+            if len(cells) == 4 and cells[0] in COMPARISON:
+                rows[cells[0]] = tuple(cell.replace('**', '') for cell in cells[1:])
+        self.assertEqual(rows, COMPARISON)
 
 
 class FakeRuns:
