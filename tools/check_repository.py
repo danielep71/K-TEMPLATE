@@ -6,9 +6,11 @@ test-results/integrity/:
 
 - one <check>.log per check, with its command and output, and those of its
   probe if it has one;
-- report.json: the commit, whether the tree is dirty, the pull request head,
-  the Python version and platform, the SHA-256 of every tracked file, and each
-  check's command, status and exit code;
+- report.json: the status (pass, incomplete or fail), the commit, whether the
+  commit is the one the run was told to check (candidate_verified), whether
+  the tree is dirty, the pull request head, the Python version and platform, the
+  SHA-256 of every tracked file, each check's command, status and exit code,
+  and the skipped checks with their reasons;
 - summary.md, which --summary also appends to a file such as
   $GITHUB_STEP_SUMMARY.
 
@@ -18,10 +20,15 @@ reports the expected finding: a tool that accepts everything cannot pass.
 
 A check whose tool or GitHub context is missing is skipped and reported as
 such, as is a check that cannot reach the origin remote; --strict, which CI
-passes, makes it fail instead. An advisory check reports its findings as a
+passes, makes it fail instead. A run with a skipped check is INCOMPLETE, never
+PASS: it exits 0 without --strict, and only a PASS is evidence. An advisory check reports its findings as a
 warning and does not fail the run. --ci, which CI also passes, adds a last
 check that fails when the working tree differs from the commit, so that the
-result describes the commit and nothing a step changed. The run covers the
+result describes the commit and nothing a step changed. --candidate-sha, which CI passes
+with the commit that the event names, and --candidate-event, make the run fail
+unless HEAD is that commit and, for a pull_request event, its second parent is
+the pull request head (PR_HEAD_SHA); without them candidate_verified is null.
+The run covers the
 repository only: it compiles no VBA, runs no Excel and certifies no figure.
 
 The repository is --repository, as CI passes it, or else the GitHub repository
@@ -108,6 +115,10 @@ class Context:
     is_template: bool | None = None
     # Whether to fail a working tree that differs from the commit (--ci).
     ci: bool = False
+    # The commit that the event names (--candidate-sha) and the event
+    # (--candidate-event), for the check that HEAD is the candidate.
+    candidate_sha: str | None = None
+    candidate_event: str | None = None
 
 
 @dataclass
@@ -582,19 +593,56 @@ def tracked_hashes(root: Path) -> dict[str, str]:
             for name in names if (root / name).is_file()}
 
 
+def run_status(results: Sequence[Result]) -> str:
+    """fail if a check failed; else incomplete if one was skipped; else pass."""
+    if any(r.status == "fail" for r in results):
+        return "fail"
+    return "incomplete" if any(r.status == "skip" for r in results) else "pass"
+
+
+def verify_candidate(context: Context, pull_request_head: str | None) -> tuple[bool | None, str]:
+    """Whether HEAD is the commit the event names: (None, "") when none is given.
+
+    A push or a manual run checks out the commit itself. A pull request checks
+    out the merge commit of its head into the base, whose second parent is that
+    head. A mismatch returns (False, a message that names both SHAs).
+    """
+    expected = context.candidate_sha
+    if not expected:
+        return None, ""
+    problems = []
+    head = gitio.text(context.root, "rev-parse", "HEAD").strip()
+    if head != expected:
+        problems.append(f"HEAD is {head}, the event names {expected}")
+    if context.candidate_event == "pull_request":
+        parents = gitio.text(context.root, "rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
+        second = parents[1] if len(parents) > 1 else None
+        if not pull_request_head:
+            problems.append("the event is a pull request but PR_HEAD_SHA is not set")
+        elif second != pull_request_head:
+            problems.append(f"the second parent of HEAD is {second}, "
+                            f"the pull request head is {pull_request_head}")
+    return (not problems), "; ".join(problems)
+
+
 def build_report(context: Context, results: Sequence[Result]) -> dict[str, Any]:
     root = context.root
+    pull_request_head = os.environ.get("PR_HEAD_SHA") or None
+    verified, problem = verify_candidate(context, pull_request_head)
     return {
         "schema_version": 1,
         "commit": gitio.text(root, "rev-parse", "HEAD").strip(),
         "dirty": bool(gitio.text(root, "status", "--porcelain")),
-        "pull_request_head": os.environ.get("PR_HEAD_SHA") or None,
+        "candidate_verified": verified,
+        "candidate_problem": problem or None,
+        "pull_request_head": pull_request_head,
         "repository": context.repository,
         "generated_at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "scope": SCOPE,
-        "status": "fail" if any(r.status == "fail" for r in results) else "pass",
+        "status": "fail" if verified is False else run_status(results),
+        "skipped": [{"name": r.name, "reason": r.detail} for r in results if r.status == "skip"],
         "checks": [{"name": r.name, "status": r.status, "command": r.command,
                     "exit_code": r.exit_code, "detail": r.detail, "log": f"{r.name}.log"}
                    for r in results],
@@ -609,8 +657,16 @@ def summary(report: dict[str, Any]) -> str:
                                                    else ""),
              f"- Pull request head: `{report['pull_request_head']}`"
              if report["pull_request_head"] else "- Pull request head: none",
-             f"- Scope: {report['scope']}.", "",
-             "| Check | Result | Detail |", "| --- | --- | --- |"]
+             "- Candidate: " + ("not checked: no expected commit was given"
+                                if report["candidate_verified"] is None else
+                                "verified: HEAD is the commit the event names"
+                                if report["candidate_verified"] else
+                                f"NOT verified: {report['candidate_problem']}"),
+             f"- Scope: {report['scope']}.", ""]
+    if report["status"] == "incomplete":
+        lines += [f"{len(report['skipped'])} check(s) did not run, so this run is not evidence: "
+                  "a PASS needs every check.", ""]
+    lines += ["| Check | Result | Detail |", "| --- | --- | --- |"]
     lines += [f"| `{check['name']}` | {marks[check['status']]} | "
               f"{check['detail'].replace('|', '/')} |" for check in report["checks"]]
     lines += ["", "Logs and `report.json`, with the SHA-256 of every tracked file, are in "
@@ -662,6 +718,8 @@ def run(context: Context, listed: Sequence[Check], out: Path, strict: bool,
         if result.status in ("fail", "warn") and result.log:
             print(result.log.rstrip(), flush=True)
     report = build_report(context, results)
+    if report["candidate_verified"] is False:
+        print(f"candidate: FAIL ({report['candidate_problem']})", flush=True)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     text = summary(report)
     (out / "summary.md").write_text(text, encoding="utf-8")
@@ -712,12 +770,17 @@ def main(argv: Sequence[str] | None = None,
                         help="fail a check whose tool or context is missing, as CI does")
     parser.add_argument("--ci", action="store_true",
                         help="fail when the working tree differs from the commit, as CI does")
+    parser.add_argument("--candidate-sha", metavar="SHA",
+                        help="fail unless HEAD is this commit, as CI passes it (GITHUB_SHA)")
+    parser.add_argument("--candidate-event", metavar="EVENT",
+                        help="the event name; for pull_request, HEAD's second parent must be "
+                             "the pull request head (PR_HEAD_SHA)")
     parser.add_argument("--summary", type=Path, help="also append the summary to this file")
     args = parser.parse_args(argv)
     root = args.root.resolve()
     context = Context(root, args.repository or detect_repository(root),
                       args.default_branch or detect_default_branch(root), args.template,
-                      args.ci)
+                      args.ci, args.candidate_sha, args.candidate_event)
     return run(context, listed(context), root / REPORT_DIR, args.strict, args.summary)
 
 

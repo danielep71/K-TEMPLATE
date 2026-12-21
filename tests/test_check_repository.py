@@ -355,6 +355,90 @@ class RunTest(RepositoryTest):
                             .read_text(encoding="utf-8"))
         return code, printed.getvalue(), report
 
+    def candidate_run(self, env: dict[str, str] | None = None,
+                      **values: object) -> tuple[int, str, dict[str, Any]]:
+        """A run of one passing check with the candidate the event names."""
+        listed = [Check("ok", [sys.executable, "-c", "pass"])]
+        with contextlib.redirect_stdout(io.StringIO()) as printed, \
+                mock.patch.dict(os.environ, {"PR_HEAD_SHA": "", "GITHUB_ACTIONS": "",
+                                             **(env or {})}):
+            code = check_repository.run(self.context(**values), listed,
+                                        self.root / "test-results/integrity", False, None)
+        report = json.loads((self.root / "test-results/integrity/report.json")
+                            .read_text(encoding="utf-8"))
+        return code, printed.getvalue(), report
+
+    def merge_commit(self) -> tuple[str, str, str]:
+        """A pull request's merge commit: (merge, base, head), the head second."""
+        self.commit({"README.md": "base\n"})
+        base = git(self.root, "rev-parse", "HEAD").strip()
+        git(self.root, "switch", "-q", "-c", "topic")
+        self.commit({"feature.txt": "x\n"})
+        head = git(self.root, "rev-parse", "HEAD").strip()
+        git(self.root, "switch", "-q", "-")
+        self.commit({"other.txt": "y\n"})
+        git(self.root, "merge", "-q", "--no-ff", "-m", "merge", head)
+        return git(self.root, "rev-parse", "HEAD").strip(), base, head
+
+    def test_a_run_without_an_expected_commit_does_not_claim_the_candidate(self) -> None:
+        self.commit()
+        code, _, report = self.candidate_run()
+        self.assertEqual((code, report["candidate_verified"]), (0, None))
+        text = (self.root / "test-results/integrity/summary.md").read_text(encoding="utf-8")
+        self.assertIn("- Candidate: not checked", text)
+
+    def test_a_push_is_verified_when_head_is_the_commit_the_event_names(self) -> None:
+        self.commit()
+        head = git(self.root, "rev-parse", "HEAD").strip()
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                code, _, report = self.candidate_run(candidate_sha=head, candidate_event=event)
+                self.assertEqual((code, report["candidate_verified"], report["candidate_problem"]),
+                                 (0, True, None))
+        text = (self.root / "test-results/integrity/summary.md").read_text(encoding="utf-8")
+        self.assertIn("- Candidate: verified", text)
+
+    def test_a_push_fails_when_head_is_not_the_commit_the_event_names(self) -> None:
+        self.commit()
+        other = "e" * 40
+        code, printed, report = self.candidate_run(candidate_sha=other, candidate_event="push")
+        head = git(self.root, "rev-parse", "HEAD").strip()
+        self.assertEqual((code, report["status"], report["candidate_verified"]), (1, "fail", False))
+        self.assertIn(f"HEAD is {head}, the event names {other}", report["candidate_problem"])
+        self.assertIn("candidate: FAIL (HEAD is", printed)
+        text = (self.root / "test-results/integrity/summary.md").read_text(encoding="utf-8")
+        self.assertIn("- Candidate: NOT verified:", text)
+
+    def test_a_pull_request_is_verified_through_the_second_parent_of_the_merge(self) -> None:
+        merge, _, head = self.merge_commit()
+        code, _, report = self.candidate_run(candidate_sha=merge, candidate_event="pull_request",
+                                             env={"PR_HEAD_SHA": head})
+        self.assertEqual((code, report["candidate_verified"]), (0, True))
+
+    def test_a_pull_request_fails_on_each_mismatch(self) -> None:
+        merge, base, head = self.merge_commit()
+        cases = {
+            "the head is not the second parent": (merge, {"PR_HEAD_SHA": base},
+                                                  "the second parent of HEAD is"),
+            "the head is not given": (merge, {}, "PR_HEAD_SHA is not set"),
+            "the merge commit is not the one named": (head, {"PR_HEAD_SHA": head},
+                                                      "the event names"),
+        }
+        for name, (sha, env, message) in cases.items():
+            with self.subTest(name):
+                code, _, report = self.candidate_run(
+                    candidate_sha=sha, candidate_event="pull_request", env=env)
+                self.assertEqual((code, report["candidate_verified"]), (1, False))
+                self.assertIn(message, report["candidate_problem"])
+
+    def test_a_pull_request_head_that_is_not_a_merge_commit_fails(self) -> None:
+        self.commit()
+        head = git(self.root, "rev-parse", "HEAD").strip()
+        code, _, report = self.candidate_run(candidate_sha=head, candidate_event="pull_request",
+                                             env={"PR_HEAD_SHA": head})
+        self.assertEqual((code, report["candidate_verified"]), (1, False))
+        self.assertIn("the second parent of HEAD is None", report["candidate_problem"])
+
     def test_report_logs_and_summary(self) -> None:
         self.commit({"README.md": "x\n"})
         self.write({"untracked.txt": "y\n"})
@@ -495,10 +579,40 @@ class RunTest(RepositoryTest):
         code, printed, report = self.run_checks(listed)
         self.assertEqual(code, 0)
         self.assertIn("needs-node: SKIP (node is not on PATH)", printed)
-        self.assertEqual(report["status"], "pass")
+        self.assertEqual(report["status"], "incomplete")
         code, _, report = self.run_checks(listed, strict=True)
         self.assertEqual(code, 1)
         self.assertEqual(report["status"], "fail")
+
+    def test_a_run_with_a_skipped_check_is_incomplete_and_never_pass(self) -> None:
+        self.commit()
+        ok = Check("ok", [sys.executable, "-c", "pass"])
+        skipped = Check("needs-node", ["node"], missing="node is not on PATH")
+        code, printed, report = self.run_checks([ok, skipped])
+        self.assertEqual((code, report["status"]), (0, "incomplete"))
+        self.assertEqual(report["skipped"],
+                         [{"name": "needs-node", "reason": "node is not on PATH"}])
+        self.assertIn("repository: INCOMPLETE (2 check(s), 1 skipped;", printed)
+        self.assertNotIn("repository: PASS", printed)
+        text = (self.root / "test-results/integrity/summary.md").read_text(encoding="utf-8")
+        self.assertIn("## Repository integrity: INCOMPLETE", text)
+        self.assertIn("1 check(s) did not run, so this run is not evidence", text)
+
+    def test_a_run_with_every_check_is_pass_and_lists_no_skipped_check(self) -> None:
+        self.commit()
+        code, printed, report = self.run_checks([Check("ok", [sys.executable, "-c", "pass"])])
+        self.assertEqual((code, report["status"], report["skipped"]), (0, "pass", []))
+        self.assertIn("repository: PASS (1 check(s), 0 skipped;", printed)
+        text = (self.root / "test-results/integrity/summary.md").read_text(encoding="utf-8")
+        self.assertNotIn("not evidence", text)
+
+    def test_a_failed_check_outranks_a_skipped_one(self) -> None:
+        self.commit()
+        broken = Check("broken", [sys.executable, "-c", "import sys; sys.exit(1)"])
+        skipped = Check("needs-node", ["node"], missing="node is not on PATH")
+        code, printed, report = self.run_checks([broken, skipped])
+        self.assertEqual((code, report["status"]), (1, "fail"))
+        self.assertIn("repository: FAIL (2 check(s), 1 skipped;", printed)
 
     def test_dependabot_target_branches_without_origin_are_skipped_unless_strict(self) -> None:
         self.commit({".github/dependabot.yml":
