@@ -5,7 +5,9 @@ name: Closing keywords
 # in a commit, the title or the body fails. Into the default branch from a
 # release branch, a keyword naming an open issue fails, unless the body lists
 # that issue on a "Reopen after merge: #N" line. Any other pull request is
-# reported as not checked. Read-only: it never changes an issue.
+# reported as not checked. A closed or merged pull request is skipped, so an
+# edit of its title or body starts no check. Read-only: it never changes an
+# issue.
 # Not a required check: a separate workflow keeps the issue-reading token out
 # of Repository integrity (docs/repo_governance/PULL_REQUESTS.md).
 
@@ -32,6 +34,11 @@ defaults:
 jobs:
   check:
     name: Closing keywords
+    # A closed or merged pull request has nothing left to check: its commits
+    # have reached their base or never will. Once its head branch is deleted,
+    # its head commit is not in the clone, so an edit of its title or body
+    # would fail the run instead of checking anything.
+    if: github.event.pull_request.state == 'open'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

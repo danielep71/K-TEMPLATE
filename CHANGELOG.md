@@ -545,6 +545,12 @@ Use only the categories an entry needs.
 
 ### Fixed
 
+- **Closing keywords** no longer fails when the title or body of a closed or
+  merged pull request is edited. Once its head branch was deleted, its head
+  commit was not in the clone, and the run ended with exit code 2, leaving a
+  failed check on a pull request that had nothing left to check. The job now
+  runs only for an open pull request; a test fails if the condition is removed
+  (#646).
 - A manual run of the **Release** workflow, the rehearsal of `RELEASING.md`
   step 6, now builds the bundle that the tag will build. On a commit whose
   `VERSION` is the newest release of `CHANGELOG.md`, `tools/release.py bundle`
