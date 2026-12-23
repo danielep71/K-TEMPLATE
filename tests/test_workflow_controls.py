@@ -523,10 +523,12 @@ class WorkflowControlTests(unittest.TestCase):
         self.assertEqual(document['permissions'], {'contents': 'read'})
         self.assertEqual(list(document['jobs']), ['check'])
         job = document['jobs']['check']
-        # Read-only, and no condition: every pull request reports a result.
+        # Read-only. Every open pull request reports a result; a closed or merged
+        # one is skipped, because an edit of its title or body would otherwise
+        # fail on a head commit that a deleted branch no longer reaches.
         self.assertEqual(job['permissions'],
                          {'contents': 'read', 'issues': 'read', 'pull-requests': 'read'})
-        self.assertNotIn('if', job)
+        self.assertEqual(job.get('if'), "github.event.pull_request.state == 'open'")
         checkout = next(step for step in job['steps']
                         if str(step.get('uses', '')).startswith('actions/checkout@'))
         self.assertEqual(checkout['with']['fetch-depth'], 0)

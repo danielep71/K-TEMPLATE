@@ -112,7 +112,9 @@ apply.
   already on the default branch. Into the default branch from a release branch,
   a keyword that names an open issue fails, and one that names a closed issue
   or a pull request is a note. Any other pull request is reported as not
-  checked. It is not a required check: check that it passes before merging.
+  checked. A closed or merged pull request is skipped: editing its title or
+  body afterwards, for example to complete its record, starts no check. It is
+  not a required check: check that it passes before merging.
 - A merged commit cannot be changed. When an integration carries a commit
   keyword that names an open issue, list the issue in the integration pull
   request's body on a line of its own, `Reopen after merge: #N`, or
