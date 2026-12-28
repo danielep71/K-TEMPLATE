@@ -1,0 +1,87 @@
+# 📊 Actions usage report
+
+`tools/ci_usage.py` measures what each GitHub Actions workflow of the
+repository consumes: runs, jobs, billed minutes, cancelled and redundant work,
+runner classes, list cost and artifact storage. It is read-only: every request
+it makes is a `GET`, and it writes its report to local files only. Use it
+before changing a workflow to save minutes, and again afterwards to show the
+change.
+
+## ▶️ Running the report
+
+The report needs Python 3.11+ and a token that can read the repository's
+Actions data (`actions: read` and `contents: read`). With your GitHub CLI
+login:
+
+```sh
+GITHUB_TOKEN="$(gh auth token)" python tools/ci_usage.py --repository OWNER/REPOSITORY --since 2026-12-01 --export test-results/ci-usage/export.json
+```
+
+`--since` and `--until` name the first and last day of the runs to read, in
+UTC; `--until` defaults to today. The report goes to
+`test-results/ci-usage/`, or to the folder `--output-dir` names:
+
+| File | Content |
+| --- | --- |
+| `report.json` | Every figure, per workflow and in total, with the price source |
+| `workflows.csv` | One row per workflow, for a spreadsheet |
+| `summary.md` | The Markdown summary that the command also prints |
+
+`--export FILE` also keeps the data it read, so that the report can be made
+again offline with `--input FILE`, for example with another price table. To
+show a change, compare a new report with an earlier `report.json`:
+
+```sh
+python tools/ci_usage.py --input test-results/ci-usage/export.json --compare before/report.json
+```
+
+The comparison lists, per workflow, the billed minutes, runs and cancelled
+minutes before and after, and the billed minutes per day, so that windows of
+different lengths can be compared. Activity differs between windows: compare
+windows of similar length and work, and say how they differ.
+
+A long window means one request per run for its jobs; `--workers` sets how
+many run in parallel (default 4). The runs endpoint returns at most 1,000
+results per query, so the report reads a week at a time and splits any window
+that holds more. A list that returns fewer items than it announced fails the
+report instead of producing a partial total.
+
+## 📐 What the figures mean
+
+- **Billed minutes**: for each job that a runner picked up, its duration
+  rounded up to the whole minute, as
+  [GitHub bills them](https://docs.github.com/en/billing/reference/actions-runner-pricing).
+  A job cancelled before a runner was assigned, a skipped job and a run that
+  created no job cost nothing; the report counts them in their own columns,
+  because they show triggers that did no work.
+- **Rounding**: the share of the billed minutes that is rounding, 1 minus the
+  exact job time divided by the billed minutes. A high share means many short
+  jobs, each billed a full minute.
+- **Median and P95**: the job time of a run, summed over its jobs.
+- **Cancelled minutes**: the billed minutes of jobs that a runner picked up and
+  that were then cancelled.
+- **List cost**: billed minutes per runner class times the per-minute prices of
+  `tools/ci_prices.json`, which names its source and the date it was read.
+  Standard GitHub-hosted runners are free in public repositories; the report
+  says so, and the list cost then shows what the same usage would cost in a
+  private repository. Minutes on a runner with no known price class, such as a
+  larger runner, are reported and left out of the cost. Pass `--prices FILE`
+  for another table.
+- **Artifacts**: the artifacts as listed when the report was read, grouped by
+  name with run numbers and commit SHAs removed, with their size and
+  retention.
+
+## 🚫 What it cannot see
+
+- The account's bill, included usage and discounts: they are on the billing
+  page of the account, not in the repository's API.
+- Actions cache usage and storage already accrued by artifacts that were
+  deleted.
+- Runs older than the API keeps, and runs of workflows that were deleted
+  with their history.
+
+## 🔒 Private repositories
+
+The report reads the repository's own API and writes local files. It sends
+nothing to any other service, and the files can contain workflow and branch
+names: keep them out of public places when the repository is private.

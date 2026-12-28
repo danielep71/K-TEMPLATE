@@ -1,0 +1,13 @@
+{
+  "source": "https://docs.github.com/en/billing/reference/actions-runner-pricing",
+  "retrieved": "2026-12-28",
+  "currency": "USD",
+  "per_minute": {
+    "linux": 0.006,
+    "linux_slim": 0.002,
+    "linux_arm": 0.005,
+    "windows": 0.01,
+    "macos": 0.062,
+    "self_hosted": 0.0
+  }
+}
