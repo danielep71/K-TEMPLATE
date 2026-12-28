@@ -84,6 +84,29 @@ report instead of producing a partial total.
 - Runs older than the API keeps, and runs of workflows that were deleted
   with their history.
 
+<a id="runner-classes"></a>
+
+## 🏃 Runner classes
+
+GitHub bills each job at least one minute, and a short job on the 2-core
+`ubuntu-24.04` runner costs three times as much per minute as on the 1-CPU
+[`ubuntu-slim`](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+runner. `ubuntu-slim` is a container, not a virtual machine: it runs
+unprivileged, without Docker, with 5 GB of memory and a 15-minute job
+timeout, and with a smaller set of tools, among them `git`, `curl`, `gh`,
+`jq`, Python 3 and Node.js.
+
+The governance jobs, such as Closing keywords, Issue triage and the label,
+link, milestone and settings checks, and the availability checks of CodeQL
+and OpenSSF Scorecard run on `ubuntu-slim`; `SLIM_JOBS` in
+`tests/test_workflow_controls.py` lists them. Each finishes in seconds and
+sets a timeout of 15 minutes or less. Repository integrity, Minimum Python, the CodeQL and Scorecard
+analyses and every release job stay on `ubuntu-24.04`: they run the full
+checks, build or attest, and need the virtual machine's resources.
+`tests/test_workflow_controls.py` fails when any other job uses
+`ubuntu-slim`, when a listed job leaves it, or when a job on it sets a longer
+timeout.
+
 ## 🔒 Private repositories
 
 The report reads the repository's own API and writes local files. It sends

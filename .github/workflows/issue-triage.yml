@@ -44,7 +44,8 @@ defaults:
 jobs:
   audit:
     name: Audit open issues
-    runs-on: ubuntu-24.04
+    # A short job: the 1-CPU runner (docs/repo_governance/CI_USAGE.md#runner-classes).
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read

@@ -55,7 +55,8 @@ jobs:
       vars.TRAFFIC_HISTORY == 'enabled' &&
       (github.event_name == 'schedule' ||
        github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
-    runs-on: ubuntu-24.04
+    # A short job: the 1-CPU runner (docs/repo_governance/CI_USAGE.md#runner-classes).
+    runs-on: ubuntu-slim
     timeout-minutes: 15
     environment: analytics
     permissions:
@@ -205,7 +206,8 @@ jobs:
   alert:
     name: Traffic alert
     needs: collect
-    runs-on: ubuntu-24.04
+    # A short job: the 1-CPU runner (docs/repo_governance/CI_USAGE.md#runner-classes).
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     # No environment: this job never receives the App's key or token.
     permissions:

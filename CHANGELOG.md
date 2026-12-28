@@ -284,6 +284,14 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- The governance jobs (Closing keywords, Issue triage, label sync and drift,
+  Link check, Keep milestones issue-only, Settings drift, Traffic history)
+  and the CodeQL and Scorecard availability checks run on the 1-CPU
+  `ubuntu-slim` runner, a third of the per-minute price of `ubuntu-24.04`.
+  Repository integrity, Minimum Python, the analyses and the release keep
+  `ubuntu-24.04`; `tests/test_workflow_controls.py` enforces the list and the
+  15-minute timeout ([runner classes](docs/repo_governance/CI_USAGE.md#runner-classes),
+  [#653](https://github.com/danielep71/K-TEMPLATE/issues/653)).
 - **Repository integrity** verifies that the tree it checks is the commit that
   the event names. A step right after the checkout fails the job, naming both
   SHAs, unless `HEAD` is `GITHUB_SHA` and, for a pull request, its second

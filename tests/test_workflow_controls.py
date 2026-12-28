@@ -52,6 +52,24 @@ WRITE_PERMISSIONS = {
     ('release.yml', 'attest'): {'id-token', 'attestations'},
     ('release.yml', 'draft'): {'contents'},
 }
+# The only jobs on the 1-CPU ubuntu-slim container runner: short jobs that need
+# no Docker and no privileged operation. Its job timeout is 15 minutes
+# (docs/repo_governance/CI_USAGE.md#runner-classes).
+SLIM_JOBS = {
+    ('closing-keywords.yml', 'check'),
+    ('codeql.yml', 'availability'),
+    ('issue-triage.yml', 'audit'),
+    ('labels-drift.yml', 'detect'),
+    ('labels-sync.yml', 'reconcile'),
+    ('link-check.yml', 'external'),
+    ('pr-milestones.yml', 'reconcile'),
+    ('pr-milestones.yml', 'watch'),
+    ('scorecard.yml', 'visibility'),
+    ('settings-drift.yml', 'detect'),
+    ('traffic-history.yml', 'alert'),
+    ('traffic-history.yml', 'collect'),
+}
+SLIM_TIMEOUT = 15
 PINNED = re.compile(r'^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$')
 DOCKER_PINNED = re.compile(r'^docker://[^@\s]+@sha256:[0-9a-f]{64}$')
 # The version a pin stands for, after it on the same line: "# v4.39.1".
@@ -286,6 +304,31 @@ class WorkflowControlTests(unittest.TestCase):
                     continue
                 with self.subTest(workflow=name, job=job_id):
                     self.assertIsInstance(job.get('timeout-minutes'), int)
+
+    def test_only_the_listed_jobs_run_on_the_slim_runner(self):
+        found = set()
+        for name, document in workflows().items():
+            for job_id, job in document['jobs'].items():
+                if 'uses' in job:
+                    continue
+                with self.subTest(workflow=name, job=job_id):
+                    # One literal label per job, so that this list sees every runner.
+                    self.assertIsInstance(job.get('runs-on'), str)
+                    if job['runs-on'] == 'ubuntu-slim':
+                        found.add((name, job_id))
+                        self.assertLessEqual(job['timeout-minutes'], SLIM_TIMEOUT)
+                    else:
+                        self.assertEqual(job['runs-on'], 'ubuntu-24.04')
+        # A repository may delete an optional workflow, such as the traffic collection.
+        self.assertEqual(found, {(name, job) for name, job in SLIM_JOBS
+                                 if (WORKFLOWS / name).is_file()})
+        # The required check, the analyses and the release keep the 2-core runner.
+        documents = workflows()
+        for name, job_id in (REQUIRED_JOB, MINIMUM_JOB, ('codeql.yml', 'analyze'),
+                             ('codeql.yml', 'analyze-pr'), ('scorecard.yml', 'analysis'),
+                             *(('release.yml', job) for job in documents['release.yml']['jobs'])):
+            with self.subTest(standard=(name, job_id)):
+                self.assertEqual(documents[name]['jobs'][job_id]['runs-on'], 'ubuntu-24.04')
 
     def test_only_the_listed_jobs_write(self):
         def writes(permissions):
