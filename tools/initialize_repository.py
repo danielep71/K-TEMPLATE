@@ -161,6 +161,7 @@ TRAFFIC_ROWS: tuple[tuple[str, str], ...] = (
     ("docs/repo_governance/README.md", "](TRAFFIC.md)"),
     ("docs/repo_governance/SETTINGS.md", f"`{TRAFFIC_REF}`"),
     (SETUP_GUIDE, f"| `{TRAFFIC_WORKFLOW}`"),
+    ("docs/repo_governance/RUNNERS.md", "| `traffic-history.yml` |"),
 )
 # The words that mention it within a sentence, and what replaces them.
 TRAFFIC_PHRASES: tuple[tuple[str, str, str], ...] = (

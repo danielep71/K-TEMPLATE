@@ -70,6 +70,20 @@ SLIM_JOBS = {
     ('traffic-history.yml', 'collect'),
 }
 SLIM_TIMEOUT = 15
+# The runner architecture: its job placement table lists every job
+# (docs/repo_governance/RUNNERS.md#-job-placement).
+RUNNER_GUIDE = 'docs/repo_governance/RUNNERS.md'
+RUNNER_CLASSES = {'ubuntu-slim': 'A', 'ubuntu-24.04': 'D'}
+# The jobs that stay GitHub-hosted in every profile (RUNNERS.md#fixed-placements).
+FIXED_PLACEMENTS = {
+    ('codeql.yml', 'analyze'),
+    ('codeql.yml', 'analyze-pr'),
+    ('scorecard.yml', 'analysis'),
+    ('release.yml', 'verify'),
+    ('release.yml', 'build'),
+    ('release.yml', 'attest'),
+    ('release.yml', 'draft'),
+}
 PINNED = re.compile(r'^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$')
 DOCKER_PINNED = re.compile(r'^docker://[^@\s]+@sha256:[0-9a-f]{64}$')
 # The version a pin stands for, after it on the same line: "# v4.39.1".
@@ -92,6 +106,25 @@ def workflow_paths(root=ROOT):
 
 def workflows():
     return {path.name: load(path) for path in workflow_paths()}
+
+
+def runner_placement(text=None):
+    """The rows of the job placement table of the runner guide, by workflow and job."""
+    if text is None:
+        text = (ROOT / RUNNER_GUIDE).read_text(encoding='utf-8')
+    block = re.search(r'<!-- BEGIN job-placement -->\n(.*?)<!-- END job-placement -->',
+                      text, re.S)
+    assert block, 'the job placement table has lost its markers'
+    rows = {}
+    for line in block[1].splitlines()[2:]:
+        cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+        assert len(cells) == 6, f'malformed row: {line}'
+        name, job, runner, klass, move, reason = cells
+        key = (name.strip('`'), job.strip('`'))
+        assert key not in rows, f'{key} is placed twice'
+        rows[key] = {'runner': runner.strip('`'), 'class': klass, 'move': move,
+                     'reason': reason}
+    return rows
 
 
 class Source:
@@ -329,6 +362,44 @@ class WorkflowControlTests(unittest.TestCase):
                              *(('release.yml', job) for job in documents['release.yml']['jobs'])):
             with self.subTest(standard=(name, job_id)):
                 self.assertEqual(documents[name]['jobs'][job_id]['runs-on'], 'ubuntu-24.04')
+
+    def test_the_runner_guide_places_every_job(self):
+        rows = runner_placement()
+        found = {(name, job_id): job for name, document in workflows().items()
+                 for job_id, job in document['jobs'].items() if 'uses' not in job}
+        # A repository may delete an optional workflow; its rows then go too.
+        self.assertEqual({key for key in rows if (WORKFLOWS / key[0]).is_file()}, set(found))
+        for key, job in found.items():
+            row = rows[key]
+            with self.subTest(job=key):
+                self.assertEqual(row['runner'], job['runs-on'])
+                self.assertEqual(row['class'], RUNNER_CLASSES[job['runs-on']])
+                self.assertTrue(row['reason'])
+                # A job that writes, a fixed placement and a slim job never move.
+                if key in WRITE_PERMISSIONS or key in FIXED_PLACEMENTS or key in SLIM_JOBS:
+                    self.assertEqual(row['move'], '—')
+                else:
+                    self.assertIn(row['move'], ('—', 'B'))
+
+    def test_runner_placement_rejects_a_missing_or_unknown_row(self):
+        text = (ROOT / RUNNER_GUIDE).read_text(encoding='utf-8')
+        row = '| `minimum-python.yml` | `minimum-python` |'
+        self.assertIn(row, text)
+        line = next(line for line in text.splitlines() if line.startswith(row))
+        jobs = {(name, job_id) for name, document in workflows().items()
+                for job_id, job in document['jobs'].items() if 'uses' not in job}
+        self.assertEqual({key for key in runner_placement(text)
+                          if (WORKFLOWS / key[0]).is_file()}, jobs)
+        # The comparison of the placement test fails for a missing and an unknown row.
+        without = runner_placement(text.replace(line + '\n', ''))
+        self.assertEqual(jobs - set(without), {('minimum-python.yml', 'minimum-python')})
+        extra = runner_placement(text.replace(line, line + '\n' + line.replace(
+            '`minimum-python`', '`another`')))
+        self.assertEqual(set(extra) - jobs, {('minimum-python.yml', 'another')})
+        with self.assertRaisesRegex(AssertionError, 'twice'):
+            runner_placement(text.replace(line, line + '\n' + line))
+        with self.assertRaisesRegex(AssertionError, 'markers'):
+            runner_placement(text.replace('<!-- END job-placement -->', ''))
 
     def test_only_the_listed_jobs_write(self):
         def writes(permissions):
