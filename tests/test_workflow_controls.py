@@ -431,7 +431,8 @@ class WorkflowControlTests(unittest.TestCase):
     def test_scans_run_off_the_hour(self):
         # A weekly cron names one weekday; a daily one has * there.
         documents = workflows()
-        for name, daily in (('labels-drift.yml', False), ('pr-milestones.yml', True)):
+        for name, daily in (('labels-drift.yml', False), ('pr-milestones.yml', True),
+                            ('issue-triage.yml', True)):
             with self.subTest(workflow=name):
                 crons = [entry['cron'] for entry in documents[name]['on']['schedule']]
                 self.assertEqual(len(crons), 1, crons)
@@ -444,6 +445,23 @@ class WorkflowControlTests(unittest.TestCase):
                     self.assertEqual(weekday, '*', f'{name} must run daily: {crons[0]}')
                 else:
                     self.assertRegex(weekday, r'^[0-6]$', f'{name} must run weekly: {crons[0]}')
+
+    def test_issue_triage_queues_its_runs_and_audits_every_open_issue(self):
+        document = workflows()['issue-triage.yml']
+        # A new event replaces the pending run, never the running one: no started
+        # job is cancelled, and the last run of a burst starts after its last event.
+        self.assertEqual(document['concurrency'],
+                         {'group': 'issue-triage', 'cancel-in-progress': False})
+        self.assertEqual(set(document['on']),
+                         {'issues', 'milestone', 'schedule', 'workflow_dispatch'})
+        # Every trigger runs the same full audit: no option narrows it to some issues.
+        steps = document['jobs']['audit']['steps']
+        audits = [step['run'] for step in steps if step.get('name') == 'Audit open issues']
+        self.assertEqual(len(audits), 1)
+        self.assertEqual(audits[0].split(), [
+            'python', 'tools/check_issues.py', '--repository', '"$GITHUB_REPOSITORY"',
+            '--output', 'test-results/issue-triage.json',
+            '--summary', '"$GITHUB_STEP_SUMMARY"'])
 
     def test_milestone_scan_runs_daily_at_0317_utc(self):
         document = workflows()['pr-milestones.yml']

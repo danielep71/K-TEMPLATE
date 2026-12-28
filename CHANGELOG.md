@@ -284,6 +284,13 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- **Issue triage** queues its runs instead of cancelling them: the running
+  audit finishes and each newer event replaces the pending run before it
+  starts, so no started job is billed for a cancelled audit and every burst
+  of issue edits still ends with a full audit read after its last event. A
+  daily run at 02:37 UTC audits changes that fire no issue event. The audit
+  stays a full audit of every open issue
+  ([#654](https://github.com/danielep71/K-TEMPLATE/issues/654)).
 - The governance jobs (Closing keywords, Issue triage, label sync and drift,
   Link check, Keep milestones issue-only, Settings drift, Traffic history)
   and the CodeQL and Scorecard availability checks run on the 1-CPU
