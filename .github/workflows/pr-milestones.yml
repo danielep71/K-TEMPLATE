@@ -2,7 +2,8 @@ name: Keep milestones issue-only
 
 # Milestones belong to issues only (docs/repo_governance/ISSUE_LABELS.md).
 # Removes any milestone set on a pull request: at once, on each pull-request
-# event of a pull request from this repository; and for every pull request on
+# event of a pull request from this repository whose payload shows a
+# milestone; and for every pull request on
 # the daily scan, a manual run, or a change to this file on the default branch.
 # The job summary lists each removal. The job never checks out or runs
 # pull-request code. docs/repo_governance/MILESTONE_WORKFLOW.md states the
@@ -41,10 +42,13 @@ jobs:
   reconcile:
     name: Remove PR milestone assignments
     # A pull request from a fork is left to the daily scan. Pushes and manual
-    # runs use only the default branch's reviewed copy.
+    # runs use only the default branch's reviewed copy. A pull request event
+    # whose payload shows no milestone has nothing to remove: a milestone set
+    # later fires its own milestoned event, which carries it.
     if: >-
       (github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.milestone != null) ||
       github.event_name == 'schedule' ||
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     # A short job: the 1-CPU runner (docs/repo_governance/CI_USAGE.md#runner-classes).
@@ -224,12 +228,14 @@ jobs:
   watch:
     name: Check the scheduled scan
     # The scan is the only repair for a pull request that the event could not
-    # change, and a stopped schedule leaves no run to fail. Each pull request
-    # event and each manual run therefore looks at the scheduled runs.
+    # change, and a stopped schedule leaves no run to fail. Each pull request,
+    # when it opens or reopens, and each manual run therefore looks at the
+    # scheduled runs; edits of the same pull request would repeat the answer.
     if: >-
       github.event_name != 'schedule' && (
       (github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action == 'opened' || github.event.action == 'reopened')) ||
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
     # A short job: the 1-CPU runner (docs/repo_governance/CI_USAGE.md#runner-classes).
     runs-on: ubuntu-slim
