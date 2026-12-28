@@ -203,7 +203,7 @@ Each workflow runs on the events of its `on:` block:
 | --- | --- |
 | [**Closing keywords**](.github/workflows/closing-keywords.yml) | Pull requests (opened, synchronize, reopened, edited) |
 | [**CodeQL**](.github/workflows/codeql.yml) | Pushes to `main`; pull requests into `main`, `release/**` unless they change only `**/*.md`, `docs/**`; weekly on Wednesday at 04:29 UTC; manual runs |
-| [**Issue triage**](.github/workflows/issue-triage.yml) | Issue events (opened, edited, reopened, closed, labeled, unlabeled, assigned, unassigned, milestoned, demilestoned); milestone events (edited, closed, opened, deleted); manual runs |
+| [**Issue triage**](.github/workflows/issue-triage.yml) | Issue events (opened, edited, reopened, closed, labeled, unlabeled, assigned, unassigned, milestoned, demilestoned); milestone events (edited, closed, opened, deleted); daily at 02:37 UTC; manual runs |
 | [**Detect issue-label drift**](.github/workflows/labels-drift.yml) | Weekly on Tuesday at 05:23 UTC; manual runs |
 | [**Sync issue labels**](.github/workflows/labels-sync.yml) | Pushes that change `.github/labels.json`, `.github/scripts/labels-sync.mjs`, `.github/workflows/labels-sync.yml`; manual runs |
 | [**Link check**](.github/workflows/link-check.yml) | Weekly on Monday at 06:43 UTC; manual runs |

@@ -10,7 +10,7 @@ This repository defines 20 issue labels, each with a name, description, and colo
 | --- | --- |
 | Sync issue labels | Reconciles labels after a catalogue change lands on the default branch or a manual run on the default branch; pull requests are validated by **Repository integrity**, which runs the script's self-test and validates the catalogue. Refuses to delete a label in use. Verifies the exact live result. |
 | Detect issue-label drift | Checks weekly and manually; **Repository integrity** runs its offline fixtures on every pull request. Reports drift without modifying labels. Each report is cross-checked against the reconciler's plan on the same snapshot: the script writes the live labels it read to a temporary file, runs `labels-sync.mjs --mode plan` on it, and fails (status `fail`) if the two plans differ; the evidence then carries both plans under `cross_check`. |
-| Issue triage | Audits open issues against the [triage rules](#triage-rules) on issue and milestone events or manual runs. Changes no issue. |
+| Issue triage | Audits every open issue against the [triage rules](#triage-rules) on issue and milestone events, daily and on manual runs. Runs queue: the running audit finishes, and a newer event replaces the pending one. Changes no issue. |
 | Keep milestones issue-only | Removes any milestone set on a pull request: at once, when a pull request of this repository is opened, reopened, edited or given a milestone, and for every pull request in a daily and manual scan. It reads each pull request again after the change and fails if the milestone is still set; its job summary lists each pull request and the milestone removed. A pull request from a fork, or one Dependabot opened, has no write token: the scan removes its milestone, and any other error fails the run. A second job fails when the scheduled scan is missing, late or unsuccessful. It never checks out pull-request code. The standard is in [MILESTONE_WORKFLOW.md](MILESTONE_WORKFLOW.md). |
 | Dependabot (`.github/dependabot.yml`) | Opens weekly grouped pull requests for the SHA-pinned GitHub Actions, the hash-locked configuration parser, and the hash-locked Python quality tools, labelled `ci` and `P3` and assigned to me. Nothing merges automatically. |
 
@@ -105,7 +105,7 @@ A blocked issue, for example:
 
 ## 🔍 Triage rules
 
-**Issue triage** audits every open issue on issue and milestone events and on manual runs. It is read-only: a failed run is the signal, and I resolve each finding by hand. Each finding names one of these rules, which `tools/check_issues.py` defines:
+**Issue triage** audits every open issue on issue and milestone events, daily at 02:37 UTC and on manual runs. It is read-only: a failed run is the signal, and I resolve each finding by hand. Each finding names one of these rules, which `tools/check_issues.py` defines:
 
 <!-- BEGIN generated: triage-rules -->
 | Rule | What every open issue needs |
