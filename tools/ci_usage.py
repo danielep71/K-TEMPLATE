@@ -202,11 +202,23 @@ def sku(labels: Iterable[str]) -> str:
     return "unknown"
 
 
-def job_seconds(job: Mapping[str, Any]) -> float | None:
-    """The running time of a job a runner picked up, or None if none did."""
-    if job.get("conclusion") == "skipped" or not job.get("runner_name"):
-        return None
+def job_state(job: Mapping[str, Any]) -> str:
+    """"unfinished" (still queued or running, or with no recorded times), "skipped",
+    "no_runner" (finished before a runner was assigned) or "ran"."""
+    if job.get("status") != "completed":
+        return "unfinished"
+    if job.get("conclusion") == "skipped":
+        return "skipped"
+    if not job.get("runner_name"):
+        return "no_runner"
     if not (job.get("started_at") and job.get("completed_at")):
+        return "unfinished"
+    return "ran"
+
+
+def job_seconds(job: Mapping[str, Any]) -> float | None:
+    """The running time of a finished job a runner picked up, or None otherwise."""
+    if job_state(job) != "ran":
         return None
     seconds = (parse_time(job["completed_at"]) - parse_time(job["started_at"])).total_seconds()
     return max(0.0, seconds)
@@ -229,19 +241,24 @@ class Tally:
     cancelled_billed_minutes: int = 0
     jobs_without_runner: int = 0
     skipped_jobs: int = 0
+    unfinished_jobs: int = 0
     runs_without_jobs: int = 0
+    unfinished_runs: int = 0
     events: Counter[str] = field(default_factory=Counter)
     conclusions: Counter[str] = field(default_factory=Counter)
     sku_minutes: Counter[str] = field(default_factory=Counter)
     run_seconds: list[float] = field(default_factory=list)
 
     def add_job(self, job: Mapping[str, Any]) -> float:
+        state = job_state(job)
+        if state == "skipped":
+            self.skipped_jobs += 1
+        elif state == "no_runner":
+            self.jobs_without_runner += 1
+        elif state == "unfinished":
+            self.unfinished_jobs += 1
         seconds = job_seconds(job)
         if seconds is None:
-            if job.get("conclusion") == "skipped":
-                self.skipped_jobs += 1
-            else:
-                self.jobs_without_runner += 1
             return 0.0
         minutes = billed_minutes(seconds)
         self.jobs += 1
@@ -260,7 +277,12 @@ class Tally:
         if not jobs:
             self.runs_without_jobs += 1
         seconds = sum(self.add_job(job) for job in jobs)
-        if any(job_seconds(job) is not None for job in jobs):
+        # A run that has not finished, or still has an unfinished job, is left out
+        # of the duration statistics: its time is not known yet.
+        if run.get("status") != "completed" or any(
+                job_state(job) == "unfinished" for job in jobs):
+            self.unfinished_runs += 1
+        elif any(job_seconds(job) is not None for job in jobs):
             self.run_seconds.append(seconds)
 
 
@@ -289,7 +311,9 @@ def tally_row(name: str, tally: Tally, total: int, prices: Mapping[str, Any]) ->
         "cancelled_billed_minutes": tally.cancelled_billed_minutes,
         "jobs_without_runner": tally.jobs_without_runner,
         "skipped_jobs": tally.skipped_jobs,
+        "unfinished_jobs": tally.unfinished_jobs,
         "runs_without_jobs": tally.runs_without_jobs,
+        "unfinished_runs": tally.unfinished_runs,
         "events": dict(sorted(tally.events.items())),
         "conclusions": dict(sorted(tally.conclusions.items())),
         "sku_minutes": dict(sorted(tally.sku_minutes.items())),
@@ -381,7 +405,7 @@ def compare(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[dict[st
 CSV_FIELDS = ("workflow", "name", "runs", "jobs", "billed_minutes", "exact_minutes", "share",
               "rounding_overhead", "median_run_seconds", "p95_run_seconds",
               "cancelled_billed_minutes", "jobs_without_runner", "skipped_jobs",
-              "runs_without_jobs", "list_cost")
+              "unfinished_jobs", "runs_without_jobs", "unfinished_runs", "list_cost")
 
 
 def percent(value: float) -> str:
@@ -404,6 +428,11 @@ def markdown(result: Mapping[str, Any], comparison: Sequence[Mapping[str, Any]] 
         f"- List cost: {totals['list_cost']:.2f} {prices['currency']} "
         f"(prices from {prices['source']}, retrieved {prices['retrieved']})",
     ]
+    if totals["unfinished_runs"]:
+        lines.append(f"- **Provisional**: {totals['unfinished_runs']} runs had not finished "
+                     f"when they were read ({totals['unfinished_jobs']} unfinished jobs). Their "
+                     "finished jobs are counted, their unfinished jobs are not, and they are "
+                     "left out of the median and P95; read the window again once they end.")
     unknown = totals["sku_minutes"].get("unknown", 0)
     if unknown:
         lines.append(f"- {unknown} billed minutes ran on runners with no known price class "

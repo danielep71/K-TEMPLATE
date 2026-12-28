@@ -125,10 +125,30 @@ class BillingTests(unittest.TestCase):
                          (2, 3, 1))
         self.assertEqual((tally.jobs_without_runner, tally.skipped_jobs), (1, 1))
 
+    def test_unfinished_jobs_and_runs_are_counted_apart(self) -> None:
+        running = dict(job(None), status="in_progress", conclusion=None)
+        queued = dict(job(None, runner=None), status="queued", conclusion=None)
+        tally = ci_usage.Tally()
+        tally.add_run(dict(run(1, "ci.yml", job(30), running, queued), status="in_progress",
+                           conclusion=None))
+        tally.add_run(run(2, "ci.yml", job(90)))
+        self.assertEqual((tally.jobs, tally.billed_minutes), (2, 3))
+        self.assertEqual((tally.unfinished_jobs, tally.jobs_without_runner), (2, 0))
+        self.assertEqual((tally.unfinished_runs, tally.run_seconds), (1, [90.0]))
+
+    def test_a_report_with_unfinished_runs_is_marked_provisional(self) -> None:
+        running = dict(job(None), status="in_progress", conclusion=None)
+        data = export(dict(run(1, "ci.yml", running), status="in_progress", conclusion=None))
+        text = ci_usage.markdown(ci_usage.report(data, PRICES), None)
+        self.assertIn("**Provisional**: 1 runs had not finished", text)
+        finished = ci_usage.markdown(ci_usage.report(export(run(2, "ci.yml", job(5))), PRICES),
+                                     None)
+        self.assertNotIn("Provisional", finished)
+
     def test_a_job_with_no_times_is_not_billed(self) -> None:
         tally = ci_usage.Tally()
         tally.add_run(run(1, "ci.yml", job(None)))
-        self.assertEqual((tally.jobs, tally.billed_minutes, tally.jobs_without_runner),
+        self.assertEqual((tally.jobs, tally.billed_minutes, tally.unfinished_jobs),
                          (0, 0, 1))
 
     def test_percentile_uses_the_nearest_rank(self) -> None:

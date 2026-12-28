@@ -54,6 +54,10 @@ report instead of producing a partial total.
   A job cancelled before a runner was assigned, a skipped job and a run that
   created no job cost nothing; the report counts them in their own columns,
   because they show triggers that did no work.
+- **Unfinished runs**: a window that ends today can hold runs that are still
+  queued or running. Their finished jobs are counted and their unfinished jobs
+  are not, they are left out of the median and P95, and the summary marks the
+  report **Provisional**. Read the window again once they have ended.
 - **Rounding**: the share of the billed minutes that is rounding, 1 minus the
   exact job time divided by the billed minutes. A high share means many short
   jobs, each billed a full minute.
