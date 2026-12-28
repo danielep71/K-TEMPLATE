@@ -14,6 +14,7 @@ Ongoing repository rules and maintenance guidance live here. One-time initializa
 | [🧭 Decisions](DECISIONS.md) | The decisions of lasting effect, each with its source, and how to add one. |
 | [🧾 Excel run](EXCEL_RUN.md) | An Excel run recorded by hand, what the evidence check rejects, and when a run counts for another commit. |
 | [📈 Traffic history](TRAFFIC.md) | Optional daily traffic collection on the `traffic-history` branch, with alerts. |
+| [📊 Actions usage](CI_USAGE.md) | A read-only report of the Actions minutes, cancelled work and artifact storage of each workflow, and how to compare two reports. |
 | [🚀 Repository setup](../setup/REPOSITORY_SETUP.md) | Preview, apply and verify the settings baseline, and what to keep, adapt or remove. |
 | [📋 Settings configuration](../setup/repository-settings.json) | Machine-readable baseline used by the setup script. |
 | [🔒 Security policy](../../SECURITY.md) | Private vulnerability reporting, response targets, and scope. |

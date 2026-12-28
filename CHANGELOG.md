@@ -65,6 +65,14 @@ Use only the categories an entry needs.
 
 ### Added
 
+- `tools/ci_usage.py` reports the GitHub Actions usage of each workflow:
+  runs by trigger and outcome, billed minutes with GitHub's per-job rounding,
+  median and P95 run time, minutes of cancelled jobs, jobs that never got a
+  runner, list cost from a dated price table (`tools/ci_prices.json`) and
+  artifact storage. It is read-only, writes JSON, CSV and Markdown, can work
+  offline from an export and compares two reports. The
+  [Actions usage](docs/repo_governance/CI_USAGE.md) guide explains it
+  ([#652](https://github.com/danielep71/K-TEMPLATE/issues/652)).
 - A [decision log](docs/repo_governance/DECISIONS.md) collects the decisions of
   lasting effect, each with its source, and says how to add one. The governance
   index and `ISSUE_LABELS.md` link it
