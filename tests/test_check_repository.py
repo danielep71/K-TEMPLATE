@@ -188,6 +188,16 @@ class FileCheckTest(RepositoryTest):
                          [(minimum, "push filter {'branches': ['main']} "
                                     "excludes the default branch trunk; make it match.")])
 
+    @NEEDS_YAML
+    def test_scorecard_push_branches_name_the_default_branch(self) -> None:
+        scorecard = ".github/workflows/scorecard.yml"
+        self.write({scorecard: "on:\n  branch_protection_rule:\n  push:\n    branches: [main]\n"
+                               "  schedule:\n    - cron: '41 5 * * 4'\n"})
+        self.assertEqual(check_repository.codeql_default_branch(self.context()), [])
+        self.assertEqual(check_repository.codeql_default_branch(self.context(default_branch="trunk")),
+                         [(scorecard, "push filter {'branches': ['main']} "
+                                      "excludes the default branch trunk; make it match.")])
+
     def test_branch_patterns_follow_github_rules(self) -> None:
         cases = [("main", "main", True), ("main", "mainline", False),
                  ("release/*", "release/1.1.0", True), ("release/*", "release/a/b", False),

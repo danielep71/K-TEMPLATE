@@ -20,8 +20,10 @@ permissions:
   contents: read
 
 concurrency:
+  # A writer is never cancelled mid-reconcile: a newer run waits, and GitHub
+  # keeps only the newest waiting run, which reconciles the newest labels.
   group: labels-sync-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
