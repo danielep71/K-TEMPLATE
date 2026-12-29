@@ -4,7 +4,12 @@ on:
   pull_request:
   # A pull request's head is checked by its own run; a push is checked only
   # where it lands: the default branch, listed by name (Repository integrity
-  # fails while it is missing), and the release branches.
+  # fails while it is missing), and the release branches. The release
+  # verification reads the run of the default branch's commit. A release
+  # branch's run stays although its pull request checked the same tree: the
+  # rulesets do not check the push that creates the branch, and they are not
+  # enforced on a private repository whose plan lacks them, where a push needs
+  # no pull request (#656).
   push:
     branches:
       - main
