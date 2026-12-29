@@ -132,8 +132,8 @@ events. They run with the base repository's rights, start from text anyone can
 write, or run code the workflow cannot see.
 
 Every self-hosted job of a workflow started by `pull_request` begins its `if`
-with this gate; further conditions may follow it after `&&`, in brackets after
-the gate:
+with this gate. A further condition may follow it only as `(gate) && (...)`:
+one group in brackets, so that no `||` can widen the gate:
 
 ```yaml
 if: >-
@@ -154,11 +154,13 @@ if: >-
 
 The runner of a self-hosted job comes from trusted configuration: a literal
 label list, a repository variable (`vars`), the output of a job it needs, a
-`workflow_dispatch` input of type `choice`, or a literal matrix. It never
-comes from the event payload, a branch name, an environment variable, a step
-output or a free-text input, which a pull request or its author can set. A
-job whose output chooses the runner computes it from the same trusted
-sources.
+`workflow_dispatch` input of type `choice`, a literal matrix, or the output
+of a job it needs when that output is itself computed from these sources; the
+test follows each such output to the expression that sets it. It never comes
+from the event payload, a branch name, an environment variable, a step output
+or a free-text input, which a pull request or its author can set. An output
+set by a step cannot be followed and fails, unless an exception records why
+the step can be trusted.
 
 ### Least privilege
 
@@ -166,7 +168,8 @@ sources.
   needs to write runs on a GitHub-hosted runner.
 - Every checkout sets `persist-credentials: false`, so the job token does not
   stay in the workspace's Git configuration.
-- No secret reaches the job other than its own `GITHUB_TOKEN`, and the job
+- No secret reaches the job other than its own `GITHUB_TOKEN`, neither in the
+  job nor in the workflow's `env`, which every job inherits, and the job
   passes no secrets to a reusable workflow.
 
 ### No persistence

@@ -32,7 +32,8 @@ GUIDE = 'docs/repo_governance/RUNNERS.md'
 ALLOWED_TRIGGERS = {'push', 'pull_request', 'workflow_dispatch', 'schedule'}
 # The condition every self-hosted job of a workflow started by pull_request
 # carries: a pull request runs only from a branch of this repository, opened by
-# a person, in a private repository. Other conditions may follow it after "&&".
+# a person, in a private repository. Other conditions may follow it after "&&",
+# in one pair of brackets, so that none can widen it.
 PULL_REQUEST_GATE = (
     "github.event_name != 'pull_request' || "
     "(github.event.pull_request.head.repo.full_name == github.repository && "
@@ -40,7 +41,8 @@ PULL_REQUEST_GATE = (
     "github.event.repository.private)"
 )
 # The contexts a self-hosted job's runs-on expression may read: repository
-# variables, the outputs of a job it needs, a choice input and a literal matrix.
+# variables, a choice input, a literal matrix, and the output of a job it needs
+# when that output is itself computed from these contexts.
 TRUSTED_ROUTING = {'vars', 'needs', 'inputs', 'matrix'}
 CONTEXT = re.compile(r'(?<![\w.-])(github|env|inputs|vars|needs|matrix|steps|job|jobs|runner'
                      r'|secrets|strategy)(?=\s*[.\[])')
@@ -83,9 +85,11 @@ def protected_branches(root=ROOT):
     return set(document['on']['push']['branches'])
 
 
-def routing_problems(document, job):
+def routing_problems(document, job, value=None, seen=()):
+    """Why the runner of ``job`` could come from untrusted data; ``value`` is
+    the expression to check, its runs-on by default."""
     problems = []
-    text = expressions(job['runs-on'])
+    text = expressions(job['runs-on'] if value is None else value)
     dispatch = triggers(document).get('workflow_dispatch') or {}
     for context in CONTEXT.findall(text):
         if context not in TRUSTED_ROUTING:
@@ -97,7 +101,47 @@ def routing_problems(document, job):
         problems.append('runs-on reads the inputs context by index')
     if 'matrix' in CONTEXT.findall(text) and '${{' in json.dumps(job.get('strategy'), default=str):
         problems.append('runs-on reads a matrix built from an expression')
+    problems += output_problems(document, job, text, seen)
     return problems
+
+
+def output_problems(document, job, text, seen):
+    """Trace each needs.<job>.outputs.<name> to the expression that sets it."""
+    problems = []
+    jobs = document.get('jobs') or {}
+    needs = job.get('needs') or []
+    needs = [needs] if isinstance(needs, str) else needs
+    references = re.findall(r'(?<![\w.-])needs\s*\.\s*([\w-]+)\s*\.\s*outputs\s*\.\s*([\w-]+)',
+                            text)
+    if len(references) != len(re.findall(r'(?<![\w.-])needs\s*[.\[]', text)):
+        problems.append('runs-on reads a job output in a form that cannot be traced')
+    for producer, name in references:
+        output = ((jobs.get(producer) or {}).get('outputs') or {}).get(name)
+        if producer not in needs or output is None:
+            problems.append(f'runs-on reads needs.{producer}.outputs.{name}, which is not '
+                            'an output of a job it needs')
+        elif (producer, name) in seen:
+            problems.append(f'needs.{producer}.outputs.{name} refers to itself')
+        else:
+            problems += [f'needs.{producer}.outputs.{name}: {problem}' for problem in
+                         routing_problems(document, jobs[producer], output,
+                                          (*seen, (producer, name)))]
+    return problems
+
+
+def bracketed(text):
+    """Whether text is one group in brackets, counting brackets outside quotes."""
+    if not text.startswith('('):
+        return False
+    depth, quoted = 0, False
+    for index, character in enumerate(text):
+        if character == "'":
+            quoted = not quoted
+        elif not quoted and character in '()':
+            depth += 1 if character == '(' else -1
+            if depth == 0:
+                return index == len(text) - 1
+    return False
 
 
 def trigger_problems(document, job, branches):
@@ -115,13 +159,14 @@ def trigger_problems(document, job, branches):
             problems.append(('push', f'push to a branch outside {sorted(branches)}'))
     if 'pull_request' in events:
         condition = normalized(job.get('if', ''))
-        if condition != PULL_REQUEST_GATE and not condition.startswith(
-                f'({PULL_REQUEST_GATE}) && '):
+        prefix = f'({PULL_REQUEST_GATE}) && '
+        if condition != PULL_REQUEST_GATE and not (
+                condition.startswith(prefix) and bracketed(condition[len(prefix):])):
             problems.append(('pull-request', 'the job does not start with the pull-request gate'))
     return problems
 
 
-def access_problems(job):
+def access_problems(document, job):
     problems = []
     permissions = job.get('permissions')
     if not isinstance(permissions, dict):
@@ -138,7 +183,8 @@ def access_problems(job):
             if options.get('persist-credentials') is not False:
                 problems.append(('checkout', f'step {index + 1} keeps the token in .git/config'))
     for secret in sorted(set(re.findall(r'secrets\s*\.\s*([\w-]+)|secrets\s*\[',
-                                        json.dumps(job, default=str)))):
+                                        json.dumps([document.get('env'), job],
+                                                   default=str)))):
         if secret != 'GITHUB_TOKEN':
             problems.append(('secret', f'uses the secret {secret or "by index"}'))
     if 'secrets' in job:
@@ -150,7 +196,7 @@ def job_problems(document, job, branches):
     """The (rule, detail) pairs a self-hosted job breaks."""
     return [*trigger_problems(document, job, branches),
             *(('routing', detail) for detail in routing_problems(document, job)),
-            *access_problems(job)]
+            *access_problems(document, job)]
 
 
 def security_problems(documents, branches, exceptions=None):
@@ -292,8 +338,16 @@ class SelfHostedSecurityTests(unittest.TestCase):
 
     def test_a_further_condition_after_the_gate_passes(self):
         document = compliant()
-        document['jobs']['excel']['if'] = f"${{{{ ({PULL_REQUEST_GATE}) && vars.EXCEL == 'on' }}}}"
+        document['jobs']['excel']['if'] = f"${{{{ ({PULL_REQUEST_GATE}) && (vars.EXCEL == 'on') }}}}"
         self.assertEqual(self.problems(document), [])
+
+    def test_a_further_condition_that_can_widen_the_gate_fails(self):
+        for rest in ('false || true', "(vars.A == 'x') || true", '(a) && (b)',
+                     "(vars.A == ')') || (true)", '(true', "(vars.A == '(') || true"):
+            with self.subTest(rest=rest):
+                document = compliant()
+                document['jobs']['excel']['if'] = f'({PULL_REQUEST_GATE}) && {rest}'
+                self.assertRule(document, 'pull-request')
 
     def test_a_workflow_without_pull_request_needs_no_gate(self):
         document = compliant()
@@ -321,12 +375,46 @@ class SelfHostedSecurityTests(unittest.TestCase):
                 self.assertRule(document, 'routing')
 
     def test_routing_from_trusted_configuration_passes(self):
-        for runs_on in ('${{ vars.EXCEL_RUNNER }}', '${{ fromJSON(needs.route.outputs.labels) }}',
+        for runs_on in ('${{ vars.EXCEL_RUNNER }}',
                         "${{ inputs.runner == 'hosted' && 'ubuntu-24.04' || 'self-hosted' }}"):
             with self.subTest(runs_on=runs_on):
                 document = compliant()
                 document['jobs']['excel']['runs-on'] = runs_on
                 self.assertEqual(self.problems(document), [])
+
+    def routed(self, outputs, needs=('route',)):
+        document = compliant()
+        document['jobs']['route'] = {'runs-on': 'ubuntu-slim', 'outputs': outputs,
+                                     'permissions': {}, 'steps': [{'run': 'true'}]}
+        document['jobs']['excel']['needs'] = list(needs)
+        document['jobs']['excel']['runs-on'] = '${{ fromJSON(needs.route.outputs.labels) }}'
+        return document
+
+    def test_routing_from_an_output_computed_from_trusted_configuration_passes(self):
+        for output in ('${{ vars.EXCEL_LABELS }}',
+                       "${{ inputs.runner == 'hosted' && '[\"ubuntu-24.04\"]' || vars.EXCEL_LABELS }}"):
+            with self.subTest(output=output):
+                self.assertEqual(self.problems(self.routed({'labels': output})), [])
+        document = self.routed({'labels': '${{ needs.pick.outputs.labels }}'})
+        document['jobs']['pick'] = {'runs-on': 'ubuntu-slim', 'permissions': {},
+                                    'outputs': {'labels': '${{ vars.EXCEL_LABELS }}'}}
+        document['jobs']['route']['needs'] = 'pick'
+        self.assertEqual(self.problems(document), [])
+
+    def test_routing_from_an_output_of_untrusted_or_unknown_origin_fails(self):
+        cases = {
+            'branch name': self.routed({'labels': '${{ github.head_ref }}'}),
+            'step output': self.routed({'labels': '${{ steps.pick.outputs.labels }}'}),
+            'missing output': self.routed({'other': '${{ vars.X }}'}),
+            'job not needed': self.routed({'labels': '${{ vars.X }}'}, needs=()),
+            'self reference': self.routed({'labels': '${{ needs.route.outputs.labels }}'}),
+        }
+        indexed = self.routed({'labels': '${{ vars.X }}'})
+        indexed['jobs']['excel']['runs-on'] = "${{ needs['route'].outputs.labels }}"
+        cases['index form'] = indexed
+        for case, document in cases.items():
+            with self.subTest(case=case):
+                self.assertRule(document, 'routing')
 
     def test_routing_from_a_matrix_passes_only_when_the_matrix_is_literal(self):
         document = compliant()
@@ -359,6 +447,12 @@ class SelfHostedSecurityTests(unittest.TestCase):
                 else:
                     document['jobs']['excel']['permissions'] = permissions
                 self.assertRule(document, 'permissions')
+
+    def test_a_secret_in_the_workflow_environment_fails(self):
+        document = compliant()
+        document['env'] = {'APP_KEY': '${{ secrets.APP_KEY }}'}
+        document['jobs']['excel']['env'] = {'APP_KEY': ''}
+        self.assertRule(document, 'secret')
 
     def test_a_secret_other_than_the_job_token_fails(self):
         for value in ('${{ secrets.APP_KEY }}', "${{ secrets['APP_KEY'] }}"):
