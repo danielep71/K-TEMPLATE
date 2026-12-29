@@ -66,6 +66,35 @@ def strings(value):
         yield value
 
 
+def expression_parts(text):
+    """The inside of each ${{ }} of a string, with every quoted string blanked.
+
+    A quoted string ends at a single quote that is not doubled, so a "}}"
+    inside one does not end the expression; an expression left open takes the
+    rest of the string."""
+    parts, index = [], 0
+    while (start := text.find('${{', index)) >= 0:
+        position, quoted, part = start + 3, False, []
+        while position < len(text):
+            character = text[position]
+            if quoted:
+                if character == "'" and text[position + 1:position + 2] == "'":
+                    position += 1
+                elif character == "'":
+                    quoted = False
+                    part.append("''")
+            elif character == "'":
+                quoted = True
+            elif text.startswith('}}', position):
+                break
+            else:
+                part.append(character)
+            position += 1
+        parts.append(''.join(part))
+        index = position + 2
+    return parts
+
+
 def expressions(value):
     """The text inside every ${{ }} of a value, as one lower-case string.
 
@@ -73,8 +102,7 @@ def expressions(value):
     expression stays a space; each quoted string is blanked so that a word
     inside one is not read as a context; and it is lower case because GitHub
     resolves context, property and function names regardless of case."""
-    found = [part for text in strings(value) for part in re.findall(r'\$\{\{(.*?)\}\}', text, re.S)]
-    return re.sub(r"'(?:[^']|'')*'", "''", ' '.join(found)).lower()
+    return ' '.join(part for text in strings(value) for part in expression_parts(text)).lower()
 
 
 def normalized(condition):
@@ -398,11 +426,18 @@ class SelfHostedSecurityTests(unittest.TestCase):
                         "${{ contains(toJSON(github), 'x') && 'self-hosted' || 'ubuntu-24.04' }}",
                         '${{ toJSON(inputs) }}', '${{ fromJSON(toJSON(env)).RUNNER }}',
                         '${{ GitHub.head_ref }}', '${{ Inputs.label }}', '${{\ngithub.head_ref\n}}',
-                        '${{\n  inputs.label }}',
+                        '${{\n  inputs.label }}', "${{ '}}' && github.head_ref }}",
+                        "${{ '' || '}}' && github.head_ref }}",
                         ['self-hosted', '${{ github.event.inputs.runner }}']):
             with self.subTest(runs_on=runs_on):
                 document['jobs']['excel']['runs-on'] = runs_on
                 self.assertRule(document, 'routing')
+
+    def test_an_expression_is_read_to_its_own_closing_braces(self):
+        self.assertEqual(expression_parts("a ${{ 'x}}' && b }} c ${{ d }}"), [" '' && b ", ' d '])
+        self.assertEqual(expression_parts("${{ 'it''s' }}"), [" '' "])
+        self.assertEqual(expression_parts('${{ open'), [' open'])
+        self.assertEqual(expression_parts('no expression'), [])
 
     def test_routing_from_trusted_configuration_passes(self):
         for runs_on in ('${{ vars.EXCEL_RUNNER }}', '${{ VARS.EXCEL_RUNNER }}', '${{\nvars.X\n}}',
@@ -492,7 +527,9 @@ class SelfHostedSecurityTests(unittest.TestCase):
     def test_a_secret_other_than_the_job_token_fails(self):
         for value in ('${{ secrets.APP_KEY }}', "${{ secrets['APP_KEY'] }}", '${{ toJSON(secrets) }}',
                       "${{ format('{0}', secrets) }}", '${{ secrets.GITHUB_TOKEN_2 }}',
-                      '${{ SECRETS.APP_KEY }}', '${{\nsecrets.APP_KEY\n}}', '${{\n\tSecrets.App_Key }}'):
+                      '${{ SECRETS.APP_KEY }}', '${{\nsecrets.APP_KEY\n}}', '${{\n\tSecrets.App_Key }}',
+                      "${{ '}}' && secrets.APP_KEY }}", "${{ 'it''s }}' && secrets.APP_KEY }}",
+                      "${{ secrets.GITHUB_TOKEN }} ${{ secrets.APP_KEY"):
             with self.subTest(value=value):
                 document = compliant()
                 document['jobs']['excel']['steps'][1]['env'] = {'KEY': value}

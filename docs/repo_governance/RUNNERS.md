@@ -113,8 +113,8 @@ apply to every job that may run on one: a job whose `runs-on` names the
 `self-hosted` label or a runner group, or takes its value from an expression.
 `tests/test_runner_security.py` checks every workflow against them; a form it
 does not recognise fails. It reads each expression as written, also across
-lines, and matches context and property names regardless of case, as GitHub
-does.
+lines, to its own closing braces outside quoted strings, and matches context
+and property names regardless of case, as GitHub does.
 
 ### Trust rule
 
