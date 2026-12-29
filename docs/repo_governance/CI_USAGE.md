@@ -103,6 +103,8 @@ and OpenSSF Scorecard run on `ubuntu-slim`; `SLIM_JOBS` in
 sets a timeout of 15 minutes or less. Repository integrity, Minimum Python, the CodeQL and Scorecard
 analyses and every release job stay on `ubuntu-24.04`: they run the full
 checks, build or attest, and need the virtual machine's resources.
+The [runner architecture](RUNNERS.md) places every job in a runner class,
+including the self-hosted ones a private repository may add.
 `tests/test_workflow_controls.py` fails when any other job uses
 `ubuntu-slim`, when a listed job leaves it, or when a job on it sets a longer
 timeout.

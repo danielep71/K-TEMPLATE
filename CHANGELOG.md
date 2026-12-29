@@ -65,6 +65,14 @@ Use only the categories an entry needs.
 
 ### Added
 
+- The [runner architecture](docs/repo_governance/RUNNERS.md) defines four
+  runner classes (GitHub-hosted lightweight and standard, self-hosted Linux and
+  self-hosted Windows with Excel), the `GITHUB_HOSTED`, `HYBRID` and
+  `SELF_HOSTED_PREFERRED` execution profiles, the jobs that stay GitHub-hosted
+  in every profile, and the place of every job today. Every job still runs on
+  a GitHub-hosted runner, and `tests/test_workflow_controls.py` fails when a
+  job has no row in the guide or its runner differs from it
+  ([#667](https://github.com/danielep71/K-TEMPLATE/issues/667)).
 - `tools/ci_usage.py` reports the GitHub Actions usage of each workflow:
   runs by trigger and outcome, billed minutes with GitHub's per-job rounding,
   median and P95 run time, minutes of cancelled jobs, jobs that never got a
