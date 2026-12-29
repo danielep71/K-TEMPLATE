@@ -47,8 +47,14 @@ TRUSTED_ROUTING = {'vars', 'needs', 'inputs', 'matrix'}
 # toJSON(github); read in expressions whose quoted strings are blanked.
 CONTEXT = re.compile(r'(?<![\w.-])(github|env|inputs|vars|needs|matrix|steps|job|jobs|runner'
                      r'|secrets|strategy)(?![\w-])')
-# A GitHub-hosted image label, such as ubuntu-24.04, ubuntu-slim or windows-latest.
-GITHUB_HOSTED = re.compile(r'(ubuntu|windows|macos)-[a-z0-9.-]+', re.I)
+# The GitHub-hosted image labels a job may name without being checked, in
+# lower case. Any other label is checked as possibly self-hosted; add a hosted
+# image here before a workflow uses it.
+GITHUB_HOSTED = {
+    'ubuntu-latest', 'ubuntu-slim', 'ubuntu-24.04', 'ubuntu-22.04', 'ubuntu-24.04-arm',
+    'ubuntu-22.04-arm', 'windows-latest', 'windows-2025', 'windows-2022', 'windows-11-arm',
+    'macos-latest', 'macos-15', 'macos-14',
+}
 # The exceptions of this repository to the rules, by (workflow, job, rule),
 # each with its reason. Empty until the project records one; the guide says how.
 EXCEPTIONS: dict[tuple[str, str, str], str] = {}
@@ -119,7 +125,7 @@ def may_run_self_hosted(runs_on):
     custom label or an expression."""
     labels = runs_on if isinstance(runs_on, list) else [runs_on]
     return not (len(labels) == 1 and isinstance(labels[0], str)
-                and GITHUB_HOSTED.fullmatch(labels[0]) is not None)
+                and labels[0].lower() in GITHUB_HOSTED)
 
 
 def triggers(document):
@@ -342,7 +348,8 @@ class SelfHostedSecurityTests(unittest.TestCase):
         self.assertEqual(self.problems(compliant()), [])
 
     def test_a_github_hosted_job_is_not_checked(self):
-        for runs_on in ('ubuntu-24.04', 'ubuntu-slim', ['Windows-Latest'], 'macos-15'):
+        for runs_on in ('ubuntu-24.04', 'ubuntu-slim', ['Windows-Latest'], 'macos-15',
+                        'UBUNTU-LATEST'):
             with self.subTest(runs_on=runs_on):
                 document = compliant()
                 document['on']['pull_request_target'] = None
@@ -352,7 +359,8 @@ class SelfHostedSecurityTests(unittest.TestCase):
     def test_a_runner_group_or_a_routed_job_is_checked(self):
         for runs_on in ({'group': 'excel'}, '${{ vars.RUNNER }}', ['${{ vars.RUNNER }}'],
                         ['SELF-HOSTED', 'windows', 'x64', 'excel'], ['Self-Hosted'], 'excel',
-                        ['ubuntu-24.04', 'excel'], 'ubuntu-24.04 ${{ vars.X }}', None):
+                        ['ubuntu-24.04', 'excel'], 'ubuntu-24.04 ${{ vars.X }}', None,
+                        'ubuntu-excel', 'windows-excel', 'macos-runner', ' ubuntu-24.04'):
             with self.subTest(runs_on=runs_on):
                 document = compliant()
                 document['jobs']['excel']['runs-on'] = runs_on
@@ -552,6 +560,13 @@ class SelfHostedSecurityTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn(': trigger: ', problems[0])
         self.assertTrue(self.problems(document, {('excel.yml', 'excel', 'secret'): ' '}))
+
+    def test_every_runner_of_this_repository_is_a_listed_hosted_image(self):
+        for name, document in workflows().items():
+            for job_id, job in document['jobs'].items():
+                if 'uses' not in job:
+                    with self.subTest(workflow=name, job=job_id):
+                        self.assertFalse(may_run_self_hosted(job['runs-on']))
 
     def test_the_protected_branches_are_those_of_repository_integrity(self):
         branches = protected_branches()

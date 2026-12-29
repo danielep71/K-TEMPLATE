@@ -110,8 +110,10 @@ row here, and keeps it off pull requests from forks and bots.
 A persistent self-hosted runner runs the code of the commit it checks out,
 with the rights of its local account, on a machine I also use. These rules
 apply to every job that may run on one: every job whose `runs-on` is not a
-single GitHub-hosted image label such as `ubuntu-24.04`, so also one that names
-`self-hosted` in any case, a runner group, a custom label or an expression.
+single GitHub-hosted image label listed in `GITHUB_HOSTED` in the test, such
+as `ubuntu-24.04`, so also one that names `self-hosted` in any case, a runner
+group, a custom label or an expression. Add a hosted image to that list before
+a workflow uses it.
 `tests/test_runner_security.py` checks every workflow against them; a form it
 does not recognise fails. It reads each expression as written, also across
 lines, to its own closing braces outside quoted strings, and matches context
@@ -197,6 +199,9 @@ These requirements are set on the computer; no test can see them:
 - That account cannot read personal folders, mapped drives or network shares.
 - Outbound network access is limited to GitHub and the package registries
   the workflows use.
+- No self-hosted runner carries a label that names a GitHub-hosted image,
+  such as `ubuntu-24.04`, so that a job routed to a hosted image never reaches
+  it.
 - A class B runner is ephemeral where possible: registered with `--ephemeral`
   or as a just-in-time runner, so that it takes one job and is then removed.
 
@@ -225,6 +230,7 @@ is empty until the project records one.
 | A non-ephemeral runner keeps files or processes between jobs. | Clean checkouts, a temporary folder removed in an `always()` step, and, for Excel, only processes the job started are ended. |
 | The job token is read from the runner's memory or disk. | It is read-only, expires when the job ends, and is not kept in the workspace. |
 | Evidence with the computer name or local paths is published. | It stays off public artifacts, and the [distribution review](DISTRIBUTION.md) checks what is published. |
+| A self-hosted runner is registered with a label that names a GitHub-hosted image, and a job meant for that image reaches it unchecked. | The host isolation rules forbid such labels; the runners and their labels are reviewed when one is registered. |
 | The test misses a workflow form it does not know. | Any `runs-on` expression is checked as self-hosted, unknown events and contexts fail, and workflow changes are reviewed as code. |
 
 ## 📚 GitHub behaviour this design relies on
