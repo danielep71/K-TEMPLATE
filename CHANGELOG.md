@@ -65,6 +65,11 @@ Use only the categories an entry needs.
 
 ### Added
 
+- The Actions usage report places each job in a runner class from its labels
+  and reports, per class and per workflow, the time jobs waited for a runner
+  next to their execution time, failed and cancelled minutes, and for a
+  self-hosted Linux runner the GitHub-hosted cost it avoided
+  ([#672](https://github.com/danielep71/K-TEMPLATE/issues/672)).
 - The [runner architecture](docs/repo_governance/RUNNERS.md#-self-hosted-security)
   sets the security rules for any job that may run on a self-hosted runner:
   only pushes to the default and release branches, dispatches, schedules, and

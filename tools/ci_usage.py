@@ -14,6 +14,15 @@ Prices come from a dated table (tools/ci_prices.json, or --prices), so the
 report states list prices and their source instead of fixed numbers in code.
 Standard GitHub-hosted runners are free in public repositories; there the
 list cost shows what the same usage would cost in a private one.
+
+Each job is also placed in a runner class (docs/repo_governance/RUNNERS.md):
+A for ubuntu-slim, D for the other GitHub-hosted images, B for a self-hosted
+Linux runner and C for a self-hosted runner with Excel; anything else is
+"unknown" and never priced. Per class the report gives the time jobs waited
+for a runner (created to started) next to their execution time, and for B the
+list cost a GitHub-hosted runner would have charged for the same work. C has
+no GitHub-hosted equivalent, because no hosted runner has Excel, so no cost
+is shown as avoided for it.
 """
 
 from __future__ import annotations
@@ -46,10 +55,13 @@ PER_PAGE = 100
 DEFAULT_PRICES = Path(__file__).resolve().with_name("ci_prices.json")
 RUN_FIELDS = ("id", "name", "path", "event", "status", "conclusion", "created_at",
               "run_attempt", "head_branch")
-JOB_FIELDS = ("id", "name", "status", "conclusion", "started_at", "completed_at", "labels",
-              "runner_name", "run_attempt")
+JOB_FIELDS = ("id", "name", "status", "conclusion", "created_at", "started_at", "completed_at",
+              "labels", "runner_name", "run_attempt")
 ARTIFACT_FIELDS = ("id", "name", "size_in_bytes", "created_at", "expires_at", "expired")
 SKUS = ("linux", "linux_slim", "linux_arm", "windows", "macos", "self_hosted", "unknown")
+# The runner classes of docs/repo_governance/RUNNERS.md, and "unknown".
+CLASSES = ("A", "B", "C", "D", "unknown")
+SELF_HOSTED_CLASSES = ("B", "C")
 # Name parts that differ between artifacts of one family: run IDs, attempts and SHAs.
 VARIABLE_PART = re.compile(r"^(?:\d+|[0-9a-f]{7,40})$")
 
@@ -202,6 +214,33 @@ def sku(labels: Iterable[str]) -> str:
     return "unknown"
 
 
+def runner_class(labels: Iterable[str]) -> str:
+    """The runner class of a job from its labels, matched regardless of case:
+    A ubuntu-slim; D another GitHub-hosted image; B a self-hosted Linux runner;
+    C a self-hosted runner with Excel; "unknown" for anything else."""
+    names = {label.lower() for label in labels}
+    if "self-hosted" in names:
+        if "excel" in names:
+            return "C"
+        if "linux" in names:
+            return "B"
+        return "unknown"
+    price = sku(names)
+    if price == "linux_slim":
+        return "A"
+    if price in ("linux", "linux_arm", "windows", "macos"):
+        return "D"
+    return "unknown"
+
+
+def queue_seconds(job: Mapping[str, Any]) -> float | None:
+    """How long a job a runner picked up waited for it, or None without both times."""
+    if job_state(job) != "ran" or not job.get("created_at"):
+        return None
+    seconds = (parse_time(job["started_at"]) - parse_time(job["created_at"])).total_seconds()
+    return max(0.0, seconds)
+
+
 def job_state(job: Mapping[str, Any]) -> str:
     """"unfinished" (still queued or running, or with no recorded times), "skipped",
     "no_runner" (finished before a runner was assigned) or "ran"."""
@@ -239,6 +278,7 @@ class Tally:
     exact_seconds: float = 0.0
     billed_minutes: int = 0
     cancelled_billed_minutes: int = 0
+    failed_billed_minutes: int = 0
     jobs_without_runner: int = 0
     skipped_jobs: int = 0
     unfinished_jobs: int = 0
@@ -247,7 +287,10 @@ class Tally:
     events: Counter[str] = field(default_factory=Counter)
     conclusions: Counter[str] = field(default_factory=Counter)
     sku_minutes: Counter[str] = field(default_factory=Counter)
+    class_minutes: Counter[str] = field(default_factory=Counter)
     run_seconds: list[float] = field(default_factory=list)
+    queue_seconds: list[float] = field(default_factory=list)
+    queue_unknown: int = 0
 
     def add_job(self, job: Mapping[str, Any]) -> float:
         state = job_state(job)
@@ -265,8 +308,16 @@ class Tally:
         self.exact_seconds += seconds
         self.billed_minutes += minutes
         self.sku_minutes[sku(job.get("labels") or [])] += minutes
+        self.class_minutes[runner_class(job.get("labels") or [])] += minutes
         if job.get("conclusion") == "cancelled":
             self.cancelled_billed_minutes += minutes
+        elif job.get("conclusion") == "failure":
+            self.failed_billed_minutes += minutes
+        waited = queue_seconds(job)
+        if waited is None:
+            self.queue_unknown += 1
+        else:
+            self.queue_seconds.append(waited)
         return seconds
 
     def add_run(self, run: Mapping[str, Any]) -> None:
@@ -309,6 +360,8 @@ def tally_row(name: str, tally: Tally, total: int, prices: Mapping[str, Any]) ->
         if tally.run_seconds else 0.0,
         "p95_run_seconds": round(percentile(tally.run_seconds, 0.95), 1),
         "cancelled_billed_minutes": tally.cancelled_billed_minutes,
+        "failed_billed_minutes": tally.failed_billed_minutes,
+        **queue_figures(tally),
         "jobs_without_runner": tally.jobs_without_runner,
         "skipped_jobs": tally.skipped_jobs,
         "unfinished_jobs": tally.unfinished_jobs,
@@ -317,8 +370,52 @@ def tally_row(name: str, tally: Tally, total: int, prices: Mapping[str, Any]) ->
         "events": dict(sorted(tally.events.items())),
         "conclusions": dict(sorted(tally.conclusions.items())),
         "sku_minutes": dict(sorted(tally.sku_minutes.items())),
+        "class_minutes": dict(sorted(tally.class_minutes.items())),
         "list_cost": cost(tally.sku_minutes, prices),
     }
+
+
+def queue_figures(tally: Tally) -> dict[str, Any]:
+    """The P50, P95 and longest wait for a runner, in seconds, and how many jobs
+    lacked the time they were created (an export written before it was read)."""
+    waits = tally.queue_seconds
+    return {
+        "queue_p50_seconds": round(percentile(waits, 0.5), 1),
+        "queue_p95_seconds": round(percentile(waits, 0.95), 1),
+        "queue_max_seconds": round(max(waits), 1) if waits else 0.0,
+        "queue_unknown_jobs": tally.queue_unknown,
+    }
+
+
+def class_rows(runs: Sequence[Mapping[str, Any]], prices: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Usage per runner class: jobs, execution and queue time, GitHub minutes and
+    list cost, failed and cancelled minutes, and for a self-hosted class the list
+    cost of its hosted equivalent where one exists."""
+    tallies = {name: Tally() for name in CLASSES}
+    for item in runs:
+        for job in item.get("jobs") or []:
+            tallies[runner_class(job.get("labels") or [])].add_job(job)
+    equivalents = prices.get("hosted_equivalent") or {}
+    rates = prices["per_minute"]
+    rows = []
+    for name, tally in tallies.items():
+        hosted = name not in SELF_HOSTED_CLASSES and name != "unknown"
+        equivalent = equivalents.get(name)
+        rows.append({
+            "class": name,
+            "jobs": tally.jobs,
+            "execution_minutes": tally.billed_minutes,
+            "exact_minutes": round(tally.exact_seconds / 60, 1),
+            **queue_figures(tally),
+            "github_minutes": tally.billed_minutes if hosted else 0,
+            "list_cost": cost(tally.sku_minutes, prices) if hosted else 0.0,
+            "failed_minutes": tally.failed_billed_minutes,
+            "cancelled_minutes": tally.cancelled_billed_minutes,
+            "hosted_equivalent": equivalent,
+            "avoided_cost": (round(tally.billed_minutes * float(rates[equivalent]), 2)
+                             if name in SELF_HOSTED_CLASSES and equivalent else None),
+        })
+    return rows
 
 
 def artifact_family(name: str) -> str:
@@ -372,6 +469,7 @@ def report(data: Mapping[str, Any], prices: Mapping[str, Any]) -> dict[str, Any]
         "days": (until - since).days + 1,
         "prices": {name: prices[name] for name in ("source", "retrieved", "currency")},
         "totals": tally_row("total", overall, total, prices),
+        "classes": class_rows(data["runs"], prices),
         "workflows": rows,
         "artifacts": artifact_rows(data.get("artifacts") or []),
     }
@@ -404,8 +502,14 @@ def compare(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[dict[st
 
 CSV_FIELDS = ("workflow", "name", "runs", "jobs", "billed_minutes", "exact_minutes", "share",
               "rounding_overhead", "median_run_seconds", "p95_run_seconds",
-              "cancelled_billed_minutes", "jobs_without_runner", "skipped_jobs",
-              "unfinished_jobs", "runs_without_jobs", "unfinished_runs", "list_cost")
+              "queue_p50_seconds", "queue_p95_seconds", "queue_max_seconds",
+              "queue_unknown_jobs", "cancelled_billed_minutes", "failed_billed_minutes",
+              "jobs_without_runner", "skipped_jobs", "unfinished_jobs", "runs_without_jobs",
+              "unfinished_runs", "list_cost")
+CLASS_FIELDS = ("class", "jobs", "execution_minutes", "exact_minutes", "queue_p50_seconds",
+                "queue_p95_seconds", "queue_max_seconds", "queue_unknown_jobs",
+                "github_minutes", "list_cost", "failed_minutes", "cancelled_minutes",
+                "hosted_equivalent", "avoided_cost")
 
 
 def percent(value: float) -> str:
@@ -440,6 +544,7 @@ def markdown(result: Mapping[str, Any], comparison: Sequence[Mapping[str, Any]] 
     if not result["private"]:
         lines.append("- Standard GitHub-hosted runners are free in public repositories: the list "
                      "cost is what the same usage would cost in a private repository.")
+    lines += class_lines(result)
     lines += ["", "| Workflow | Runs | Billed min | Share | Rounding | Median s | P95 s "
               "| Cancelled min | No runner | Skipped jobs | List cost |",
               "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
@@ -469,6 +574,41 @@ def markdown(result: Mapping[str, Any], comparison: Sequence[Mapping[str, Any]] 
     return "\n".join(lines) + "\n"
 
 
+def class_lines(result: Mapping[str, Any]) -> list[str]:
+    currency = result["prices"]["currency"]
+    lines = ["", "Runner classes (docs/repo_governance/RUNNERS.md): queue is the time a job "
+             "waited for a runner; GitHub minutes and list cost count GitHub-hosted classes "
+             "only; avoided cost is the list cost of the hosted equivalent of a self-hosted "
+             "class, where one exists.", "",
+             "| Class | Jobs | Execution min | Queue P50 s | Queue P95 s | Queue max s "
+             "| GitHub min | List cost | Failed min | Cancelled min | Avoided cost |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for row in result.get("classes") or []:
+        if not row["jobs"]:
+            continue
+        if row["avoided_cost"] is not None:
+            avoided = f"{row['avoided_cost']:.2f} ({row['hosted_equivalent']})"
+        elif row["class"] in SELF_HOSTED_CLASSES:
+            avoided = "none: no hosted equivalent"
+        else:
+            avoided = "—"
+        lines.append(
+            f"| {row['class']} | {row['jobs']} | {row['execution_minutes']} "
+            f"| {row['queue_p50_seconds']:.0f} | {row['queue_p95_seconds']:.0f} "
+            f"| {row['queue_max_seconds']:.0f} | {row['github_minutes']} "
+            f"| {row['list_cost']:.2f} | {row['failed_minutes']} | {row['cancelled_minutes']} "
+            f"| {avoided} |")
+    unknown_queue = sum(row["queue_unknown_jobs"] for row in result.get("classes") or [])
+    if unknown_queue:
+        lines += ["", f"{unknown_queue} jobs have no recorded creation time (an export written "
+                  "before it was read), so their wait is left out of the queue figures."]
+    unknown = next((row for row in result.get("classes") or [] if row["class"] == "unknown"), None)
+    if unknown and unknown["jobs"]:
+        lines += ["", f"{unknown['jobs']} jobs ran on runners whose labels match no class; "
+                  f"their {unknown['execution_minutes']} minutes are not priced ({currency})."]
+    return lines
+
+
 def write_outputs(result: dict[str, Any], comparison: list[dict[str, Any]] | None,
                   out: Path) -> str:
     out.mkdir(parents=True, exist_ok=True)
@@ -479,6 +619,10 @@ def write_outputs(result: dict[str, Any], comparison: list[dict[str, Any]] | Non
         writer = csv.DictWriter(handle, CSV_FIELDS, extrasaction="ignore", lineterminator="\n")
         writer.writeheader()
         writer.writerows(result["workflows"])
+    with (out / "classes.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, CLASS_FIELDS, extrasaction="ignore", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(result.get("classes") or [])
     text = markdown(result, comparison)
     (out / "summary.md").write_text(text, encoding="utf-8")
     return text
@@ -493,6 +637,14 @@ def load_prices(path: Path) -> dict[str, Any]:
     for name, value in prices["per_minute"].items():
         if name not in SKUS or not isinstance(value, (int, float)) or value < 0:
             raise ValueError(f"{path}: invalid per-minute price {name!r}: {value!r}")
+    for name, value in (prices.get("hosted_equivalent") or {}).items():
+        if name not in SELF_HOSTED_CLASSES:
+            raise ValueError(f"{path}: hosted_equivalent names {name!r}, not a self-hosted class")
+        if name == "C" and value is not None:
+            raise ValueError(f"{path}: class C has no GitHub-hosted equivalent; set it to null")
+        if value is not None and (value not in prices["per_minute"] or value == "self_hosted"):
+            raise ValueError(f"{path}: hosted_equivalent of {name} is {value!r}, "
+                             "not a priced GitHub-hosted class")
     return dict(prices)
 
 
