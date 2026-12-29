@@ -44,16 +44,20 @@ PULL_REQUEST_GATE = (
 # variables, a choice input, a literal matrix, and the output of a job it needs
 # when that output is itself computed from these contexts.
 TRUSTED_ROUTING = {'vars', 'needs', 'inputs', 'matrix'}
+# Every reference to a context, also one passed whole to a function, as in
+# toJSON(github); read in expressions whose quoted strings are blanked.
 CONTEXT = re.compile(r'(?<![\w.-])(github|env|inputs|vars|needs|matrix|steps|job|jobs|runner'
-                     r'|secrets|strategy)(?=\s*[.\[])')
+                     r'|secrets|strategy)(?![\w-])')
 # The exceptions of this repository to the rules, by (workflow, job, rule),
 # each with its reason. Empty until the project records one; the guide says how.
 EXCEPTIONS: dict[tuple[str, str, str], str] = {}
 
 
 def expressions(value):
-    """The text inside every ${{ }} of a value, as one string."""
-    return ' '.join(re.findall(r'\$\{\{(.*?)\}\}', json.dumps(value, default=str)))
+    """The text inside every ${{ }} of a value, as one string, with each quoted
+    string blanked so that a word inside one is not read as a context."""
+    text = ' '.join(re.findall(r'\$\{\{(.*?)\}\}', json.dumps(value, default=str)))
+    return re.sub(r"'(?:[^']|'')*'", "''", text)
 
 
 def normalized(condition):
@@ -97,8 +101,9 @@ def routing_problems(document, job, value=None, seen=()):
     for name in re.findall(r'inputs\s*\.\s*([\w-]+)', text):
         if (dispatch.get('inputs') or {}).get(name, {}).get('type') != 'choice':
             problems.append(f'runs-on reads the input {name}, which is not a fixed choice')
-    if re.search(r'(?<![\w.-])inputs\s*\[', text):
-        problems.append('runs-on reads the inputs context by index')
+    if (len(re.findall(r'(?<![\w.-])inputs(?![\w-])', text))
+            != len(re.findall(r'(?<![\w.-])inputs\s*\.\s*[\w-]+', text))):
+        problems.append('runs-on reads the inputs context whole or by index')
     if 'matrix' in CONTEXT.findall(text) and '${{' in json.dumps(job.get('strategy'), default=str):
         problems.append('runs-on reads a matrix built from an expression')
     problems += output_problems(document, job, text, seen)
@@ -113,7 +118,7 @@ def output_problems(document, job, text, seen):
     needs = [needs] if isinstance(needs, str) else needs
     references = re.findall(r'(?<![\w.-])needs\s*\.\s*([\w-]+)\s*\.\s*outputs\s*\.\s*([\w-]+)',
                             text)
-    if len(references) != len(re.findall(r'(?<![\w.-])needs\s*[.\[]', text)):
+    if len(references) != len(re.findall(r'(?<![\w.-])needs(?![\w-])', text)):
         problems.append('runs-on reads a job output in a form that cannot be traced')
     for producer, name in references:
         output = ((jobs.get(producer) or {}).get('outputs') or {}).get(name)
@@ -182,11 +187,12 @@ def access_problems(document, job):
                 problems.append(('checkout', f'step {index + 1} keeps the workspace (clean)'))
             if options.get('persist-credentials') is not False:
                 problems.append(('checkout', f'step {index + 1} keeps the token in .git/config'))
-    for secret in sorted(set(re.findall(r'secrets\s*\.\s*([\w-]+)|secrets\s*\[',
-                                        json.dumps([document.get('env'), job],
-                                                   default=str)))):
+    text = expressions([document.get('env'), job])
+    for secret in sorted(set(re.findall(r'(?<![\w.-])secrets(?![\w-])(?:\s*\.\s*([\w-]+))?',
+                                        text))):
         if secret != 'GITHUB_TOKEN':
-            problems.append(('secret', f'uses the secret {secret or "by index"}'))
+            problems.append(('secret', f'uses the secret {secret}' if secret else
+                             'reads the secrets context whole or by index'))
     if 'secrets' in job:
         problems.append(('secret', 'passes secrets to a reusable workflow'))
     return problems
@@ -369,6 +375,8 @@ class SelfHostedSecurityTests(unittest.TestCase):
         for runs_on in ('${{ github.event.pull_request.head.ref }}', '${{ github.head_ref }}',
                         '${{ inputs.label }}', "${{ inputs['runner'] }}", '${{ env.RUNNER }}',
                         '${{ steps.pick.outputs.runner }}',
+                        "${{ contains(toJSON(github), 'x') && 'self-hosted' || 'ubuntu-24.04' }}",
+                        '${{ toJSON(inputs) }}', '${{ fromJSON(toJSON(env)).RUNNER }}',
                         ['self-hosted', '${{ github.event.inputs.runner }}']):
             with self.subTest(runs_on=runs_on):
                 document['jobs']['excel']['runs-on'] = runs_on
@@ -376,6 +384,7 @@ class SelfHostedSecurityTests(unittest.TestCase):
 
     def test_routing_from_trusted_configuration_passes(self):
         for runs_on in ('${{ vars.EXCEL_RUNNER }}',
+                        "${{ vars.EXCEL == 'github' && 'self-hosted' || 'secrets' }}",
                         "${{ inputs.runner == 'hosted' && 'ubuntu-24.04' || 'self-hosted' }}"):
             with self.subTest(runs_on=runs_on):
                 document = compliant()
@@ -412,6 +421,9 @@ class SelfHostedSecurityTests(unittest.TestCase):
         indexed = self.routed({'labels': '${{ vars.X }}'})
         indexed['jobs']['excel']['runs-on'] = "${{ needs['route'].outputs.labels }}"
         cases['index form'] = indexed
+        whole = self.routed({'labels': '${{ vars.X }}'})
+        whole['jobs']['excel']['runs-on'] = '${{ fromJSON(toJSON(needs)).route.outputs.labels }}'
+        cases['whole context'] = whole
         for case, document in cases.items():
             with self.subTest(case=case):
                 self.assertRule(document, 'routing')
@@ -455,7 +467,8 @@ class SelfHostedSecurityTests(unittest.TestCase):
         self.assertRule(document, 'secret')
 
     def test_a_secret_other_than_the_job_token_fails(self):
-        for value in ('${{ secrets.APP_KEY }}', "${{ secrets['APP_KEY'] }}"):
+        for value in ('${{ secrets.APP_KEY }}', "${{ secrets['APP_KEY'] }}", '${{ toJSON(secrets) }}',
+                      "${{ format('{0}', secrets) }}", '${{ secrets.GITHUB_TOKEN_2 }}'):
             with self.subTest(value=value):
                 document = compliant()
                 document['jobs']['excel']['steps'][1]['env'] = {'KEY': value}

@@ -158,7 +158,8 @@ label list, a repository variable (`vars`), the output of a job it needs, a
 of a job it needs when that output is itself computed from these sources; the
 test follows each such output to the expression that sets it. It never comes
 from the event payload, a branch name, an environment variable, a step output
-or a free-text input, which a pull request or its author can set. An output
+or a free-text input, which a pull request or its author can set, nor from a
+context passed whole to a function, as `toJSON(github)` does. An output
 set by a step cannot be followed and fails, unless an exception records why
 the step can be trusted.
 
@@ -169,7 +170,8 @@ the step can be trusted.
 - Every checkout sets `persist-credentials: false`, so the job token does not
   stay in the workspace's Git configuration.
 - No secret reaches the job other than its own `GITHUB_TOKEN`, neither in the
-  job nor in the workflow's `env`, which every job inherits, and the job
+  job nor in the workflow's `env`, which every job inherits, and neither one
+  by one nor as the whole `secrets` context; the job
   passes no secrets to a reusable workflow.
 
 ### No persistence
