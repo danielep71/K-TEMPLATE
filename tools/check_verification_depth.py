@@ -29,8 +29,8 @@ advisory ones, which cannot fail the run. The check fails when:
   specific;
 - a proof is neither "probe" nor a unittest id, names the probe of a check
   that has none, or names a test module, class or method that
-  python -m unittest discover -s tests, which the tests check runs, does not
-  collect.
+  python -m unittest discover -s tests does not collect; the tests check runs
+  every collected test through tools/run_tests.py.
 
 It does not run the proofs: the tests check runs every collected test. To
 write a new proof, make the defective input with tools/make_mutant.py

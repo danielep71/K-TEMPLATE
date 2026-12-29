@@ -167,7 +167,7 @@ It runs these checks, in this order. `OWNER/REPOSITORY` is the repository that
 <!-- BEGIN generated: integrity-checks -->
 | Check | Runs |
 | --- | --- |
-| `tests` | `python -m unittest discover -s tests -v` |
+| `tests` | `python tools/run_tests.py` |
 | `ruff` | `python -m ruff check --no-cache tools tests` |
 | `mypy` | `python -m mypy --no-incremental` |
 | `actionlint` | `actionlint -no-color`, once the probe `actionlint -no-color .github/actionlint/invalid-workflow.yml` has failed with `unexpected key "bogus-key"` |
@@ -220,7 +220,10 @@ it rejects.
 
 To run one check, use its own command, such as
 `python tools/format_vba.py --check`, or
-`python -m unittest tests.test_check_links` for one test module.
+`python -m unittest tests.test_check_links` for one test module. The `tests`
+check runs every module of `tests/` in its own process, one per CPU, and fails
+unless together they ran every test that `python -m unittest discover -s tests`
+collects; `python tools/run_tests.py --workers 1` runs them one after another.
 `python tools/format_vba.py --write` fixes what `vba-format` reports;
 re-import a rewritten module into the VBE before committing
 ([house style](docs/VBA_HOUSE_STYLE.md#source-representation)). To run Ruff
