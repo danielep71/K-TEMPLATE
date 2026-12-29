@@ -621,6 +621,25 @@ class WorkflowControlTests(unittest.TestCase):
                 self.assertIn(same_repository, condition)
                 self.assertNotIn("github.event_name == 'pull_request' ||", condition)
 
+    def test_milestone_workflow_starts_a_job_only_where_it_can_act(self):
+        # A pull request event starts the removal only when its payload shows a
+        # milestone, and the watch only when the pull request opens or reopens;
+        # the scan, the push and a manual run keep both jobs unconditional.
+        document = workflows()['pr-milestones.yml']
+        reconcile = ' '.join(str(document['jobs']['reconcile']['if']).split())
+        self.assertIn("github.repository && github.event.pull_request.milestone != null)",
+                      reconcile)
+        watch = ' '.join(str(document['jobs']['watch']['if']).split())
+        self.assertIn("github.repository && (github.event.action == 'opened' || "
+                      "github.event.action == 'reopened'))", watch)
+        for condition in (reconcile, watch):
+            with self.subTest(condition=condition):
+                self.assertIn("github.ref == format('refs/heads/{0}', "
+                              "github.event.repository.default_branch)", condition)
+                self.assertEqual(condition.count('github.event.pull_request.milestone'),
+                                 condition.count('milestone != null'))
+        self.assertIn("github.event_name == 'schedule'", reconcile)
+
     def test_milestone_workflow_watches_the_scheduled_runs_with_a_read_token(self):
         document = workflows()['pr-milestones.yml']
         self.assertEqual(set(document['jobs']), {'reconcile', 'watch'})

@@ -15,7 +15,7 @@ implementation is justified. The label rules are in
 | Part | Rule |
 | --- | --- |
 | Pull request event | `pull_request`, types `opened`, `reopened`, `edited` and `milestoned`. Never `pull_request_target`. |
-| Same repository | The run removes the milestone of that pull request at once. |
+| Same repository | The run removes the milestone of that pull request at once. An event whose payload shows no milestone starts no removal: there is nothing to remove, and a milestone set later fires its own `milestoned` event, which carries it. |
 | Fork | The job condition skips the run. The daily scan removes the milestone. |
 | Dependabot | The run starts and tries the change. GitHub gives a run that Dependabot started a read-only token, and its HTTP 403 is the one error the job accepts; the daily scan removes the milestone. If the token can write, the run removes it at once. |
 | Scan | Every pull request, open, closed and merged, on a schedule once a day at 03:17 UTC, on a manual run, and on a push that changes the workflow file to the default branch. |
@@ -134,9 +134,10 @@ The scan is the only repair for a pull request that its event could not
 change, and a stopped schedule leaves no run to fail. GitHub disables
 scheduled workflows of a public repository after 60 days without repository
 activity, and a run can start late or be dropped under load. The **Check the
-scheduled scan** job of the same workflow looks at the schedule on each pull
-request event of this repository and on each manual run, with a token that can
-only read Actions. It fails, with the cause and a link to the run, when:
+scheduled scan** job of the same workflow looks at the schedule when a pull
+request of this repository opens or reopens, and on each manual run, with a
+token that can only read Actions. Its edits and milestone events would repeat
+the same answer, so they do not start it. It fails, with the cause and a link to the run, when:
 
 - the workflow is disabled, which it reports with GitHub's state;
 - no scheduled run exists and the workflow is more than 72 hours old; a
@@ -146,7 +147,7 @@ only read Actions. It fails, with the cause and a link to the run, when:
   tolerates that and one dropped run; the third missing day shows; or
 - the newest finished scheduled run did not succeed.
 
-The job reports a stale or failed schedule on each pull request until the
+The job reports a stale or failed schedule on each new pull request until the
 next scheduled run succeeds or someone enables the workflow again. It does not
 block a merge unless the repository's rules require it. A workflow that GitHub
 has disabled may start no job at all, and then this job cannot report it:
@@ -161,6 +162,8 @@ signals.
   standard, a job checks out code or uses a secret, or any workflow is
   started by `pull_request_target`;
 - a fork pull request is not skipped by the job condition;
+- a pull request event starts the removal without a milestone in its payload,
+  or starts the watch for an action other than `opened` or `reopened`;
 - a 403 is accepted on a run that the event does not predict as read-only, a
   status other than 403 or a rate limit is accepted on one that it does, a
   run whose actor or sender is `dependabot[bot]` is not predicted as

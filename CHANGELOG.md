@@ -302,6 +302,13 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- **Keep milestones issue-only** starts a job on a pull request event only
+  where it can act: the removal when the event's payload shows a milestone,
+  and the watch of the scheduled scan when the pull request opens or reopens.
+  Edits of a pull request without a milestone start no job. The triggers,
+  permissions, daily scan and its checks are unchanged
+  ([milestone standard](docs/repo_governance/MILESTONE_WORKFLOW.md),
+  [#659](https://github.com/danielep71/K-TEMPLATE/issues/659)).
 - **Issue triage** queues its runs instead of cancelling them: the running
   audit finishes and each newer event replaces the pending run before it
   starts, so no started job is billed for a cancelled audit and every burst
