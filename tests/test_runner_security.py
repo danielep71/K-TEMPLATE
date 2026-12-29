@@ -1,9 +1,8 @@
 """Security rules for every job that may run on a self-hosted runner.
 
 The rules are those of docs/repo_governance/RUNNERS.md#-self-hosted-security.
-A job may run on a self-hosted runner when its ``runs-on`` names the
-``self-hosted`` label or a runner group, or takes its value from an
-expression. Each rule fails closed: a form this check does not recognise is a
+A job may run on a self-hosted runner unless its ``runs-on`` is a single
+GitHub-hosted image label, such as ``ubuntu-24.04``. Each rule fails closed: a form this check does not recognise is a
 problem, not a pass.
 """
 
@@ -48,6 +47,8 @@ TRUSTED_ROUTING = {'vars', 'needs', 'inputs', 'matrix'}
 # toJSON(github); read in expressions whose quoted strings are blanked.
 CONTEXT = re.compile(r'(?<![\w.-])(github|env|inputs|vars|needs|matrix|steps|job|jobs|runner'
                      r'|secrets|strategy)(?![\w-])')
+# A GitHub-hosted image label, such as ubuntu-24.04, ubuntu-slim or windows-latest.
+GITHUB_HOSTED = re.compile(r'(ubuntu|windows|macos)-[a-z0-9.-]+', re.I)
 # The exceptions of this repository to the rules, by (workflow, job, rule),
 # each with its reason. Empty until the project records one; the guide says how.
 EXCEPTIONS: dict[tuple[str, str, str], str] = {}
@@ -112,10 +113,13 @@ def normalized(condition):
 
 
 def may_run_self_hosted(runs_on):
-    if isinstance(runs_on, dict):
-        return True
+    """Whether a job may run on a self-hosted runner: unless its runs-on is one
+    literal GitHub-hosted image label, in any case, it may. Labels match
+    regardless of case, so this fails closed for SELF-HOSTED, a group, a
+    custom label or an expression."""
     labels = runs_on if isinstance(runs_on, list) else [runs_on]
-    return any('${{' in str(label) or str(label) == 'self-hosted' for label in labels)
+    return not (len(labels) == 1 and isinstance(labels[0], str)
+                and GITHUB_HOSTED.fullmatch(labels[0]) is not None)
 
 
 def triggers(document):
@@ -338,13 +342,17 @@ class SelfHostedSecurityTests(unittest.TestCase):
         self.assertEqual(self.problems(compliant()), [])
 
     def test_a_github_hosted_job_is_not_checked(self):
-        document = compliant()
-        document['on']['pull_request_target'] = None
-        document['jobs']['excel']['runs-on'] = 'ubuntu-24.04'
-        self.assertEqual(self.problems(document), [])
+        for runs_on in ('ubuntu-24.04', 'ubuntu-slim', ['Windows-Latest'], 'macos-15'):
+            with self.subTest(runs_on=runs_on):
+                document = compliant()
+                document['on']['pull_request_target'] = None
+                document['jobs']['excel']['runs-on'] = runs_on
+                self.assertEqual(self.problems(document), [])
 
     def test_a_runner_group_or_a_routed_job_is_checked(self):
-        for runs_on in ({'group': 'excel'}, '${{ vars.RUNNER }}', ['${{ vars.RUNNER }}']):
+        for runs_on in ({'group': 'excel'}, '${{ vars.RUNNER }}', ['${{ vars.RUNNER }}'],
+                        ['SELF-HOSTED', 'windows', 'x64', 'excel'], ['Self-Hosted'], 'excel',
+                        ['ubuntu-24.04', 'excel'], 'ubuntu-24.04 ${{ vars.X }}', None):
             with self.subTest(runs_on=runs_on):
                 document = compliant()
                 document['jobs']['excel']['runs-on'] = runs_on

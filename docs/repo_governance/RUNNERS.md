@@ -109,8 +109,9 @@ row here, and keeps it off pull requests from forks and bots.
 
 A persistent self-hosted runner runs the code of the commit it checks out,
 with the rights of its local account, on a machine I also use. These rules
-apply to every job that may run on one: a job whose `runs-on` names the
-`self-hosted` label or a runner group, or takes its value from an expression.
+apply to every job that may run on one: every job whose `runs-on` is not a
+single GitHub-hosted image label such as `ubuntu-24.04`, so also one that names
+`self-hosted` in any case, a runner group, a custom label or an expression.
 `tests/test_runner_security.py` checks every workflow against them; a form it
 does not recognise fails. It reads each expression as written, also across
 lines, to its own closing braces outside quoted strings, and matches context
