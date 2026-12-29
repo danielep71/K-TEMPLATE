@@ -53,11 +53,28 @@ CONTEXT = re.compile(r'(?<![\w.-])(github|env|inputs|vars|needs|matrix|steps|job
 EXCEPTIONS: dict[tuple[str, str, str], str] = {}
 
 
+def strings(value):
+    """Every string in a parsed YAML value, as written."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from strings(key)
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+    elif isinstance(value, str):
+        yield value
+
+
 def expressions(value):
-    """The text inside every ${{ }} of a value, as one string, with each quoted
-    string blanked so that a word inside one is not read as a context."""
-    text = ' '.join(re.findall(r'\$\{\{(.*?)\}\}', json.dumps(value, default=str)))
-    return re.sub(r"'(?:[^']|'')*'", "''", text)
+    """The text inside every ${{ }} of a value, as one lower-case string.
+
+    It is read from the strings as written, so a line break inside an
+    expression stays a space; each quoted string is blanked so that a word
+    inside one is not read as a context; and it is lower case because GitHub
+    resolves context, property and function names regardless of case."""
+    found = [part for text in strings(value) for part in re.findall(r'\$\{\{(.*?)\}\}', text, re.S)]
+    return re.sub(r"'(?:[^']|'')*'", "''", ' '.join(found)).lower()
 
 
 def normalized(condition):
@@ -99,7 +116,8 @@ def routing_problems(document, job, value=None, seen=()):
         if context not in TRUSTED_ROUTING:
             problems.append(f'runs-on reads the {context} context')
     for name in re.findall(r'inputs\s*\.\s*([\w-]+)', text):
-        if (dispatch.get('inputs') or {}).get(name, {}).get('type') != 'choice':
+        choices = {key.lower(): item for key, item in (dispatch.get('inputs') or {}).items()}
+        if (choices.get(name) or {}).get('type') != 'choice':
             problems.append(f'runs-on reads the input {name}, which is not a fixed choice')
     if (len(re.findall(r'(?<![\w.-])inputs(?![\w-])', text))
             != len(re.findall(r'(?<![\w.-])inputs\s*\.\s*[\w-]+', text))):
@@ -113,15 +131,17 @@ def routing_problems(document, job, value=None, seen=()):
 def output_problems(document, job, text, seen):
     """Trace each needs.<job>.outputs.<name> to the expression that sets it."""
     problems = []
-    jobs = document.get('jobs') or {}
+    jobs = {key.lower(): item for key, item in (document.get('jobs') or {}).items()}
     needs = job.get('needs') or []
-    needs = [needs] if isinstance(needs, str) else needs
+    needs = [str(item).lower() for item in ([needs] if isinstance(needs, str) else needs)]
     references = re.findall(r'(?<![\w.-])needs\s*\.\s*([\w-]+)\s*\.\s*outputs\s*\.\s*([\w-]+)',
                             text)
     if len(references) != len(re.findall(r'(?<![\w.-])needs(?![\w-])', text)):
         problems.append('runs-on reads a job output in a form that cannot be traced')
     for producer, name in references:
-        output = ((jobs.get(producer) or {}).get('outputs') or {}).get(name)
+        outputs = {key.lower(): item for key, item in
+                   ((jobs.get(producer) or {}).get('outputs') or {}).items()}
+        output = outputs.get(name)
         if producer not in needs or output is None:
             problems.append(f'runs-on reads needs.{producer}.outputs.{name}, which is not '
                             'an output of a job it needs')
@@ -190,7 +210,7 @@ def access_problems(document, job):
     text = expressions([document.get('env'), job])
     for secret in sorted(set(re.findall(r'(?<![\w.-])secrets(?![\w-])(?:\s*\.\s*([\w-]+))?',
                                         text))):
-        if secret != 'GITHUB_TOKEN':
+        if secret != 'github_token':
             problems.append(('secret', f'uses the secret {secret}' if secret else
                              'reads the secrets context whole or by index'))
     if 'secrets' in job:
@@ -377,13 +397,16 @@ class SelfHostedSecurityTests(unittest.TestCase):
                         '${{ steps.pick.outputs.runner }}',
                         "${{ contains(toJSON(github), 'x') && 'self-hosted' || 'ubuntu-24.04' }}",
                         '${{ toJSON(inputs) }}', '${{ fromJSON(toJSON(env)).RUNNER }}',
+                        '${{ GitHub.head_ref }}', '${{ Inputs.label }}', '${{\ngithub.head_ref\n}}',
+                        '${{\n  inputs.label }}',
                         ['self-hosted', '${{ github.event.inputs.runner }}']):
             with self.subTest(runs_on=runs_on):
                 document['jobs']['excel']['runs-on'] = runs_on
                 self.assertRule(document, 'routing')
 
     def test_routing_from_trusted_configuration_passes(self):
-        for runs_on in ('${{ vars.EXCEL_RUNNER }}',
+        for runs_on in ('${{ vars.EXCEL_RUNNER }}', '${{ VARS.EXCEL_RUNNER }}', '${{\nvars.X\n}}',
+                        "${{ Inputs.Runner == 'hosted' && 'ubuntu-24.04' || 'self-hosted' }}",
                         "${{ vars.EXCEL == 'github' && 'self-hosted' || 'secrets' }}",
                         "${{ inputs.runner == 'hosted' && 'ubuntu-24.04' || 'self-hosted' }}"):
             with self.subTest(runs_on=runs_on):
@@ -468,7 +491,8 @@ class SelfHostedSecurityTests(unittest.TestCase):
 
     def test_a_secret_other_than_the_job_token_fails(self):
         for value in ('${{ secrets.APP_KEY }}', "${{ secrets['APP_KEY'] }}", '${{ toJSON(secrets) }}',
-                      "${{ format('{0}', secrets) }}", '${{ secrets.GITHUB_TOKEN_2 }}'):
+                      "${{ format('{0}', secrets) }}", '${{ secrets.GITHUB_TOKEN_2 }}',
+                      '${{ SECRETS.APP_KEY }}', '${{\nsecrets.APP_KEY\n}}', '${{\n\tSecrets.App_Key }}'):
             with self.subTest(value=value):
                 document = compliant()
                 document['jobs']['excel']['steps'][1]['env'] = {'KEY': value}
