@@ -754,14 +754,16 @@ class RunTest(RepositoryTest):
         cases = [("passes", passing, "pass"),
                  ("fails", passing.replace("assertEqual(1, 1)", "assertEqual(1, 2)"), "fail"),
                  ("cannot be imported", "import a_module_that_does_not_exist\n", "fail")]
-        if sys.version_info >= (3, 12):
-            # From Python 3.12, a run that finds no test exits with 5.
-            cases.append(("holds no test", "", "fail"))
+        # The check runs the repository's own runner, as CI does; a run that finds
+        # no test fails on every Python version.
+        runner = (ROOT / "tools/run_tests.py").read_text(encoding="utf-8")
+        cases.append(("holds no test", "", "fail"))
         for index, (name, source, status) in enumerate(cases):
             with self.subTest(module=name):
                 # A new module name each time, so that no cached bytecode is read.
                 shutil.rmtree(self.root / "tests", ignore_errors=True)
-                self.write({f"tests/test_probe_{index}.py": source})
+                self.write({f"tests/test_probe_{index}.py": source,
+                            "tools/run_tests.py": runner})
                 result = check_repository.run_check(check, self.context(), strict=True)
                 self.assertEqual(result.status, status, result.log)
 
