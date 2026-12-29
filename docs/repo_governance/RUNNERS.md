@@ -4,10 +4,10 @@ Every job of this repository runs on a GitHub-hosted runner, and a repository
 created from the template needs no machine of its own. This guide is the
 architecture for moving selected work to self-hosted runners later: the
 classes of runner, the execution profiles that choose between them, the jobs
-that may never move, and the place of every job today. It describes a policy;
-the routing mechanism, the security tests and the availability rules that
-enforce it are separate changes, and until they exist the only profile is
-`GITHUB_HOSTED`.
+that may never move, the place of every job today, and the security rules
+every self-hosted job must meet. The security rules are tested; the routing
+mechanism and the availability rules are separate changes, and until they
+exist the only profile is `GITHUB_HOSTED`.
 
 ## 🧱 Runner classes
 
@@ -104,6 +104,134 @@ from the workflow.
 
 A repository that adds a job that needs Excel places it on class C, with a
 row here, and keeps it off pull requests from forks and bots.
+
+## 🔒 Self-hosted security
+
+A persistent self-hosted runner runs the code of the commit it checks out,
+with the rights of its local account, on a machine I also use. These rules
+apply to every job that may run on one: every job whose `runs-on` is not a
+single GitHub-hosted image label listed in `GITHUB_HOSTED` in the test, such
+as `ubuntu-24.04`, so also one that names `self-hosted` in any case, a runner
+group, a custom label or an expression. Add a hosted image to that list before
+a workflow uses it.
+`tests/test_runner_security.py` checks every workflow against them; a form it
+does not recognise fails. It reads each expression as written, also across
+lines, to its own closing braces outside quoted strings, and matches context
+and property names regardless of case, as GitHub does.
+
+### Trust rule
+
+A self-hosted job runs only for an event whose code a writer of the
+repository chose:
+
+| Event | Why it is trusted |
+| --- | --- |
+| `push` to the branches Repository integrity checks on push: the default branch and the release branches | They change only through reviewed pull requests or my own pushes. The workflow lists its branches, and nothing else, not tags. |
+| `workflow_dispatch` | GitHub lets only people with write access start it. |
+| `schedule` | It runs the default branch. |
+| `pull_request`, behind the gate below | It runs the head of a branch of this repository, opened by a person, in a private repository. |
+
+Every other event is refused, among them `pull_request_target`,
+`workflow_run`, `issue_comment`, `workflow_call`, `merge_group` and the review
+events. They run with the base repository's rights, start from text anyone can
+write, or run code the workflow cannot see.
+
+Every self-hosted job of a workflow started by `pull_request` begins its `if`
+with this gate. A further condition may follow it only as `(gate) && (...)`:
+one group in brackets, so that no `||` can widen the gate:
+
+```yaml
+if: >-
+  github.event_name != 'pull_request' ||
+  (github.event.pull_request.head.repo.full_name == github.repository &&
+  github.event.pull_request.user.type != 'Bot' &&
+  github.event.repository.private)
+```
+
+- The head repository clause keeps out forks: their code is not reviewed.
+- The bot clause keeps out Dependabot and other apps: their pull requests
+  change dependencies that have not yet been reviewed.
+- The private clause keeps every pull request of a public repository off the
+  runner, because anyone can open one. A repository that becomes public stops
+  running pull requests there without a change to the workflow.
+
+### Routing
+
+The runner of a self-hosted job comes from trusted configuration: a literal
+label list, a repository variable (`vars`), the output of a job it needs, a
+`workflow_dispatch` input of type `choice`, a literal matrix, or the output
+of a job it needs when that output is itself computed from these sources; the
+test follows each such output to the expression that sets it. It never comes
+from the event payload, a branch name, an environment variable, a step output
+or a free-text input, which a pull request or its author can set, nor from a
+context passed whole to a function, as `toJSON(github)` does. An output
+set by a step cannot be followed and fails, unless an exception records why
+the step can be trusted.
+
+### Least privilege
+
+- The job lists its permissions, and each is `read` or `none`. A job that
+  needs to write runs on a GitHub-hosted runner.
+- Every checkout sets `persist-credentials: false`, so the job token does not
+  stay in the workspace's Git configuration.
+- No secret reaches the job other than its own `GITHUB_TOKEN`, neither in the
+  job nor in the workflow's `env`, which every job inherits, and neither one
+  by one nor as the whole `secrets` context; the job
+  passes no secrets to a reusable workflow.
+
+### No persistence
+
+- Every checkout keeps `clean: true`, the default, so the workspace starts
+  from the commit and not from what the last job left.
+- A job writes its temporary files to a folder of its own and removes it in a
+  step that runs `always()`.
+- No writable cache is shared between repositories or trust levels.
+- Evidence that names the computer or local paths stays on the computer,
+  outside the workspace, and is never uploaded as an artifact of a public
+  repository.
+
+### Host isolation
+
+These requirements are set on the computer; no test can see them:
+
+- The runner service runs under a dedicated local account without
+  administrator rights.
+- That account cannot read personal folders, mapped drives or network shares.
+- Outbound network access is limited to GitHub and the package registries
+  the workflows use.
+- No self-hosted runner carries a label that names a GitHub-hosted image,
+  such as `ubuntu-24.04`, so that a job routed to a hosted image never reaches
+  it.
+- A class B runner is ephemeral where possible: registered with `--ephemeral`
+  or as a just-in-time runner, so that it takes one job and is then removed.
+
+### Private repositories
+
+A private repository applies the same rules. Before it enables a self-hosted
+class, it records in its profile who has write access and that forks are
+disabled, so that the trust rule above holds.
+
+### Exceptions
+
+A rule that blocks a legitimate job is lifted for that job only, by an entry
+in `EXCEPTIONS` in `tests/test_runner_security.py`: the key is the workflow
+file, the job and the rule (`trigger`, `push`, `pull-request`, `routing`,
+`permissions`, `checkout` or `secret`), and the value is the reason. The test
+fails for an entry without a reason or for a job that does not exist. An
+exception never moves a [fixed placement](#fixed-placements). `EXCEPTIONS`
+is empty until the project records one.
+
+### Residual risks
+
+| Risk | Compensating control |
+| --- | --- |
+| A person with write access pushes harmful code to a branch and runs it through a pull request or a dispatch. | Write access is given only to people I trust; the runner's account has no administrator rights and no access to personal data; a class B runner is ephemeral. |
+| A pinned action or a hash-locked package is compromised upstream. | Actions are pinned to commit SHAs and packages are installed from hashes, so a change reaches the runner only through a reviewed update; the runner's account limits the damage. |
+| A non-ephemeral runner keeps files or processes between jobs. | Clean checkouts, a temporary folder removed in an `always()` step, and, for Excel, only processes the job started are ended. |
+| The job token is read from the runner's memory or disk. | It is read-only, expires when the job ends, and is not kept in the workspace. |
+| Evidence with the computer name or local paths is published. | It stays off public artifacts, and the [distribution review](DISTRIBUTION.md) checks what is published. |
+| A self-hosted runner is registered with a label that names a GitHub-hosted image, and a job meant for that image reaches it unchecked. | The host isolation rules forbid such labels; the runners and their labels are reviewed when one is registered. |
+| The test misses a workflow form it does not know. | Any `runs-on` expression is checked as self-hosted, unknown events and contexts fail, and workflow changes are reviewed as code. |
 
 ## 📚 GitHub behaviour this design relies on
 

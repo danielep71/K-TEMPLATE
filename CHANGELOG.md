@@ -65,6 +65,16 @@ Use only the categories an entry needs.
 
 ### Added
 
+- The [runner architecture](docs/repo_governance/RUNNERS.md#-self-hosted-security)
+  sets the security rules for any job that may run on a self-hosted runner:
+  only pushes to the default and release branches, dispatches, schedules, and
+  pull requests from this repository's own branches, opened by a person, in a
+  private repository; routing from trusted configuration only; read-only
+  permissions, no secret but the job token, clean checkouts without kept
+  credentials; host isolation and residual risks. The new
+  `tests/test_runner_security.py` checks every workflow against them, with an
+  exception list that needs a reason per job and rule
+  ([#668](https://github.com/danielep71/K-TEMPLATE/issues/668)).
 - The [runner architecture](docs/repo_governance/RUNNERS.md) defines four
   runner classes (GitHub-hosted lightweight and standard, self-hosted Linux and
   self-hosted Windows with Excel), the `GITHUB_HOSTED`, `HYBRID` and
