@@ -144,13 +144,11 @@ Each workflow belongs to one family, and each family has one rule for its
 | Family | Rule | Why |
 | --- | --- | --- |
 | Pull-request checks: Closing keywords | A newer run of the same pull request cancels the one it supersedes. | The superseded commit, title or body no longer counts. |
-| Pull-request checks with evidence: Repository integrity, Minimum Python | As above for a pull request; each push or manual run has a group of its own and is never cancelled nor queued. | The push run is the record of its commit; the release verification reads that of Repository integrity. |
+| Pull-request checks with evidence: Repository integrity, Minimum Python, CodeQL | As above for a pull request; each push, scheduled or manual run has a group of its own and is never cancelled nor queued. | The push run is the record of its commit: the release verification reads that of Repository integrity, and CodeQL analyzes every commit of the default branch. |
 | Writers: Issue triage, Sync issue labels, Keep milestones issue-only, Release and the scheduled data collections | Never cancelled: a newer run waits, and GitHub keeps only the newest waiting run. | A run cancelled while writing can leave its change half made. |
 | Read-only reports: label and settings drift, Link check, OpenSSF Scorecard | A newer run cancels the one it supersedes. | The newer run reports the same or a newer state. |
 
-CodeQL keeps its own rule until
-[#658](https://github.com/danielep71/K-TEMPLATE/issues/658) settles its
-triggers. `CONCURRENCY_FAMILIES` in `tests/test_workflow_controls.py` places
+`CONCURRENCY_FAMILIES` in `tests/test_workflow_controls.py` places
 every workflow; the test fails when a workflow has no family or breaks its
 family's rule.
 

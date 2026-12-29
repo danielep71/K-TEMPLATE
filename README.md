@@ -185,7 +185,7 @@ flowchart LR
 | --- | --- |
 | **Repository integrity** | The required check: Python, VBA, workflow, link, changelog, test-case and governance checks, with the unit tests |
 | **Minimum Python** | The unit tests on the minimum supported Python |
-| **CodeQL** | Code scanning of the Python, JavaScript and workflow code |
+| **CodeQL** | Code scanning of the Python, JavaScript and workflow code; a pull request is analyzed for the languages it changes |
 | **OpenSSF Scorecard** | The supply-chain posture of the default branch; it runs on pushes to that branch only, and a manual run on any other branch skips the analysis |
 | **Link check** | External links |
 | **Sync issue labels** · **Detect issue-label drift** | The live labels against `.github/labels.json`, never deleting one in use |
