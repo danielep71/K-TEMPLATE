@@ -9,5 +9,10 @@
     "windows": 0.01,
     "macos": 0.062,
     "self_hosted": 0.0
-  }
+  },
+  "hosted_equivalent": {
+    "B": "linux",
+    "C": null
+  },
+  "hosted_equivalent_note": "The GitHub-hosted price class whose list cost a self-hosted class avoids. B replaces the 2-core Linux runner; C has none, because no GitHub-hosted runner has Excel."
 }

@@ -29,10 +29,13 @@ IDS = itertools.count(1000)
 
 
 def job(seconds: float | None, conclusion: str = "success", labels: tuple[str, ...] = (
-        "ubuntu-24.04",), runner: str | None = "runner 1", name: str = "build") -> dict[str, Any]:
+        "ubuntu-24.04",), runner: str | None = "runner 1", name: str = "build",
+        queued: float | None = 0) -> dict[str, Any]:
     start = dt.datetime(2026, 12, 1, 10, 0, tzinfo=dt.UTC)
     return {
         "id": next(IDS), "name": name, "status": "completed", "conclusion": conclusion,
+        "created_at": (ci_usage.stamp(start - dt.timedelta(seconds=queued))
+                       if queued is not None else None),
         "started_at": ci_usage.stamp(start) if seconds is not None else None,
         "completed_at": (ci_usage.stamp(start + dt.timedelta(seconds=seconds))
                          if seconds is not None else None),
@@ -115,6 +118,81 @@ class BillingTests(unittest.TestCase):
         for labels, expected in cases.items():
             with self.subTest(labels=labels):
                 self.assertEqual(ci_usage.sku(labels), expected)
+
+    def test_runner_labels_map_to_runner_classes(self) -> None:
+        cases = {("ubuntu-slim",): "A", ("ubuntu-24.04",): "D", ("windows-2025",): "D",
+                 ("macos-15",): "D", ("ubuntu-24.04-arm",): "D",
+                 ("self-hosted", "linux", "x64", "k-ci"): "B",
+                 ("SELF-HOSTED", "Linux"): "B",
+                 ("self-hosted", "windows", "x64", "excel"): "C",
+                 ("self-hosted", "Windows", "Excel"): "C",
+                 ("self-hosted", "windows"): "unknown", ("self-hosted",): "unknown",
+                 ("ubuntu-24.04-16core",): "unknown", ("excel",): "unknown", (): "unknown"}
+        for labels, expected in cases.items():
+            with self.subTest(labels=labels):
+                self.assertEqual(ci_usage.runner_class(labels), expected)
+
+    def test_queue_time_is_from_creation_to_start(self) -> None:
+        tally = ci_usage.Tally()
+        tally.add_run(run(1, "ci.yml", job(60, queued=30), job(60, queued=600),
+                          job(60, queued=90)))
+        self.assertEqual(sorted(tally.queue_seconds), [30, 90, 600])
+        figures = ci_usage.queue_figures(tally)
+        self.assertEqual((figures["queue_p50_seconds"], figures["queue_p95_seconds"],
+                          figures["queue_max_seconds"], figures["queue_unknown_jobs"]),
+                         (90, 600, 600, 0))
+
+    def test_queue_time_with_a_missing_timestamp_is_unknown_not_zero(self) -> None:
+        tally = ci_usage.Tally()
+        tally.add_run(run(1, "ci.yml", job(60, queued=None), job(60, queued=120),
+                          job(None, "skipped", runner=None, queued=None)))
+        self.assertEqual(tally.queue_seconds, [120])
+        self.assertEqual(tally.queue_unknown, 1)
+        self.assertIsNone(ci_usage.queue_seconds(job(60, queued=None)))
+        self.assertIsNone(ci_usage.queue_seconds(job(None, "skipped", runner=None)))
+        # A clock skew that puts the start before the creation is no wait, not a negative one.
+        self.assertEqual(ci_usage.queue_seconds(job(60, queued=-5)), 0.0)
+
+    def test_usage_is_split_by_runner_class(self) -> None:
+        result = ci_usage.report(export(run(
+            1, ".github/workflows/ci.yml",
+            job(61, labels=("ubuntu-slim",), queued=5),
+            job(120, labels=("ubuntu-24.04",)),
+            job(300, labels=("self-hosted", "linux"), queued=60),
+            job(600, "failure", labels=("self-hosted", "windows", "excel"), queued=1200),
+            job(30, "cancelled", labels=("self-hosted", "excel")),
+            job(90, labels=("self-hosted", "macos"))), private=True), PRICES)
+        rows = {row["class"]: row for row in result["classes"]}
+        self.assertEqual(list(rows), list(ci_usage.CLASSES))
+        self.assertEqual((rows["A"]["github_minutes"], rows["A"]["list_cost"]), (2, 0.0))
+        self.assertEqual((rows["D"]["github_minutes"], rows["D"]["list_cost"]), (2, 0.01))
+        # Self-hosted minutes are executed, not billed by GitHub.
+        self.assertEqual((rows["B"]["execution_minutes"], rows["B"]["github_minutes"],
+                          rows["B"]["list_cost"]), (5, 0, 0.0))
+        self.assertEqual((rows["B"]["hosted_equivalent"], rows["B"]["avoided_cost"]),
+                         ("linux", 0.03))
+        self.assertEqual((rows["B"]["queue_max_seconds"]), 60)
+        # Excel work has no GitHub-hosted equivalent, so nothing is avoided.
+        self.assertEqual((rows["C"]["jobs"], rows["C"]["execution_minutes"],
+                          rows["C"]["failed_minutes"], rows["C"]["cancelled_minutes"]),
+                         (2, 11, 10, 1))
+        self.assertIsNone(rows["C"]["avoided_cost"])
+        self.assertEqual(rows["C"]["queue_max_seconds"], 1200)
+        # Unknown labels are counted and never priced.
+        self.assertEqual((rows["unknown"]["jobs"], rows["unknown"]["list_cost"],
+                          rows["unknown"]["avoided_cost"]), (1, 0.0, None))
+        text = ci_usage.markdown(result, None)
+        self.assertIn("| C | 2 | 11 |", text)
+        self.assertIn("none: no hosted equivalent", text)
+        self.assertIn("1 jobs ran on runners whose labels match no class", text)
+        self.assertEqual(result["totals"]["class_minutes"],
+                         {"A": 2, "B": 5, "C": 11, "D": 2, "unknown": 2})
+
+    def test_the_class_table_notes_jobs_without_a_creation_time(self) -> None:
+        result = ci_usage.report(export(run(1, "ci.yml", job(60, queued=None))), PRICES)
+        self.assertIn("1 jobs have no recorded creation time", ci_usage.markdown(result, None))
+        row = next(row for row in result["workflows"])
+        self.assertEqual(row["queue_unknown_jobs"], 1)
 
     def test_a_job_without_a_runner_or_skipped_is_not_billed(self) -> None:
         tally = ci_usage.Tally()
@@ -328,6 +406,10 @@ class CommandTests(unittest.TestCase):
             with (out / "workflows.csv").open(encoding="utf-8") as handle:
                 rows = list(csv.DictReader(handle))
             self.assertEqual(rows[0]["billed_minutes"], "2")
+            with (out / "classes.csv").open(encoding="utf-8") as handle:
+                classes = {row["class"]: row for row in csv.DictReader(handle)}
+            self.assertEqual(classes["D"]["github_minutes"], "2")
+            self.assertEqual(list(classes), list(ci_usage.CLASSES))
             self.assertEqual((out / "summary.md").read_text(encoding="utf-8"), text)
             code, text, _ = self.run_main("--input", str(source), "--output-dir", str(out),
                                           "--compare", str(out / "report.json"))
@@ -346,7 +428,15 @@ class CommandTests(unittest.TestCase):
                {"source": "s", "retrieved": "2026-12-28", "currency": "USD",
                 "per_minute": {"gpu": 1}},
                {"source": "s", "currency": "USD", "per_minute": {}},
-               {"source": "s", "retrieved": "yesterday", "currency": "USD", "per_minute": {}}]
+               {"source": "s", "retrieved": "yesterday", "currency": "USD", "per_minute": {}},
+               {"source": "s", "retrieved": "2026-12-28", "currency": "USD",
+                "per_minute": {"windows": 0.01}, "hosted_equivalent": {"C": "windows"}},
+               {"source": "s", "retrieved": "2026-12-28", "currency": "USD",
+                "per_minute": {"self_hosted": 0}, "hosted_equivalent": {"B": "self_hosted"}},
+               {"source": "s", "retrieved": "2026-12-28", "currency": "USD",
+                "per_minute": {}, "hosted_equivalent": {"B": "linux"}},
+               {"source": "s", "retrieved": "2026-12-28", "currency": "USD",
+                "per_minute": {"linux": 0.006}, "hosted_equivalent": {"D": "linux"}}]
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "export.json"
             source.write_text(json.dumps(export()), encoding="utf-8")
@@ -371,6 +461,7 @@ class CommandTests(unittest.TestCase):
     def test_the_default_price_table_is_valid_and_dated(self) -> None:
         self.assertIn("docs.github.com", PRICES["source"])
         self.assertEqual(set(PRICES["per_minute"]) - set(ci_usage.SKUS), set())
+        self.assertEqual(PRICES["hosted_equivalent"], {"B": "linux", "C": None})
 
 
 if __name__ == "__main__":

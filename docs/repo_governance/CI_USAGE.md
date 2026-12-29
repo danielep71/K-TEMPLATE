@@ -25,6 +25,7 @@ UTC; `--until` defaults to today. The report goes to
 | --- | --- |
 | `report.json` | Every figure, per workflow and in total, with the price source |
 | `workflows.csv` | One row per workflow, for a spreadsheet |
+| `classes.csv` | One row per runner class |
 | `summary.md` | The Markdown summary that the command also prints |
 
 `--export FILE` also keeps the data it read, so that the report can be made
@@ -71,6 +72,32 @@ report instead of producing a partial total.
   private repository. Minutes on a runner with no known price class, such as a
   larger runner, are reported and left out of the cost. Pass `--prices FILE`
   for another table.
+- **Failed minutes**: the billed minutes of jobs that ended in failure.
+- **Queue time**: how long a job that a runner picked up waited for it, from
+  the time the job was created to the time it started. The report gives the
+  P50, P95 and longest wait per workflow and per runner class. A job with no
+  recorded creation time, as in an export written before the report read it,
+  is counted apart and left out of the queue figures instead of being counted
+  as no wait.
+- **Runner class**: each job is placed in a class of the
+  [runner architecture](RUNNERS.md) from its labels, regardless of case:
+
+  | Labels | Class |
+  | --- | --- |
+  | `ubuntu-slim` | A |
+  | Another GitHub-hosted image, such as `ubuntu-24.04` or `windows-2025` | D |
+  | `self-hosted` and `linux` | B |
+  | `self-hosted` and `excel` | C |
+  | Anything else, such as a larger runner or a self-hosted runner without `linux` or `excel` | unknown |
+
+  Per class the report gives the jobs, execution minutes, queue time, failed
+  and cancelled minutes, and, for the GitHub-hosted classes A and D, the
+  minutes GitHub bills and their list cost. Self-hosted minutes are not
+  billed by GitHub. For class B the **avoided cost** is the list cost the
+  same minutes would have had on the GitHub-hosted runner it replaces,
+  named by `hosted_equivalent` in `tools/ci_prices.json`. Class C has no
+  avoided cost: no GitHub-hosted runner has Excel, so its work could not run
+  there at any price. Unknown minutes are counted and never priced.
 - **Artifacts**: the artifacts as listed when the report was read, grouped by
   name with run numbers and commit SHAs removed, with their size and
   retention.
