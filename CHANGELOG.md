@@ -302,6 +302,17 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- **OpenSSF Scorecard** starts on a push to the default branch only, instead
+  of on every push, where every job then skipped: 606 of its 663 runs in 90
+  days. Its push filter names the branch, and the `codeql-default-branch`
+  check now fails when it names another. **Closing keywords** skips an edit
+  that changes neither the title, the body nor the base, and such a run never
+  cancels a check still running. **Sync issue labels** no longer cancels a
+  running reconciliation: a newer run waits. Every workflow keeps the
+  concurrency rule of its family, which
+  [Actions usage](docs/repo_governance/CI_USAGE.md#-concurrency) lists and
+  `tests/test_workflow_controls.py` checks
+  ([#656](https://github.com/danielep71/K-TEMPLATE/issues/656)).
 - The `tests` check of Repository integrity runs the unit tests in parallel,
   one test module per process and one process per CPU, with
   `tools/run_tests.py`. It still runs every test: it fails when a module's

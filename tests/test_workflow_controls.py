@@ -84,6 +84,51 @@ FIXED_PLACEMENTS = {
     ('release.yml', 'attest'),
     ('release.yml', 'draft'),
 }
+# The concurrency rule of each workflow, by family
+# (docs/repo_governance/CI_USAGE.md#-concurrency). CodeQL is outside it until
+# #658 settles its triggers; every other workflow belongs to one family.
+CONCURRENCY_FAMILIES = {
+    # A newer run of the same pull request cancels the one it supersedes.
+    'pull-request': {'closing-keywords.yml'},
+    # A pull request's runs as above; every push or manual run has a group of
+    # its own and is never cancelled nor queued: it is the evidence of its commit.
+    'pull-request-and-evidence': {'minimum-python.yml', 'repository-integrity.yml'},
+    # A run that writes, or is release evidence, is never cancelled; a newer
+    # run waits.
+    'writer': {'issue-triage.yml', 'labels-sync.yml', 'pr-milestones.yml', 'release.yml',
+               'traffic-history.yml'},
+    # A read-only report: a newer run reports the same or a newer state, so it
+    # cancels the one it supersedes.
+    'report': {'labels-drift.yml', 'link-check.yml', 'scorecard.yml', 'settings-drift.yml'},
+}
+CONCURRENCY_DEFERRED = {'codeql.yml': '#658'}
+PULL_REQUEST_ONLY = "${{ github.event_name == 'pull_request' }}"
+# The edits that Closing keywords skips: an edit of neither the title, the body nor the base.
+SKIPPED_EDIT = ("(github.event.action == 'edited' && !github.event.changes.title && "
+                "!github.event.changes.body && !github.event.changes.base)")
+
+
+def concurrency_problems(family, concurrency):
+    """Why a workflow's concurrency block breaks its family's rule; empty if it keeps it."""
+    group, cancel = str(concurrency.get('group', '')), concurrency.get('cancel-in-progress')
+    problems = []
+    if family in ('pull-request', 'pull-request-and-evidence') \
+            and 'github.event.pull_request.number' not in group:
+        problems.append('the group does not name the pull request')
+    if family == 'pull-request' and cancel is not True:
+        problems.append('a superseded pull request run is not cancelled')
+    if family == 'pull-request-and-evidence':
+        if cancel != PULL_REQUEST_ONLY:
+            problems.append(f'cancel-in-progress must be {PULL_REQUEST_ONLY}')
+        if 'github.run_id' not in group or 'github.ref' in group:
+            problems.append('a push or manual run does not have a group of its own')
+    if family == 'writer' and cancel is not False:
+        problems.append('a writer can be cancelled')
+    if family == 'report' and cancel is not True:
+        problems.append('a superseded report is not cancelled')
+    return problems
+
+
 PINNED = re.compile(r'^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$')
 DOCKER_PINNED = re.compile(r'^docker://[^@\s]+@sha256:[0-9a-f]{64}$')
 # The version a pin stands for, after it on the same line: "# v4.39.1".
@@ -436,6 +481,37 @@ class WorkflowControlTests(unittest.TestCase):
                 self.assertTrue(document.get('concurrency', {}).get('group'))
                 self.assertIn('cancel-in-progress', document['concurrency'])
 
+    def test_each_workflow_keeps_the_concurrency_rule_of_its_family(self):
+        present = set(workflows())
+        families = [name for names in CONCURRENCY_FAMILIES.values() for name in names]
+        self.assertEqual(len(families), len(set(families)), 'a workflow is in two families')
+        # A new workflow needs a family; a deleted optional one is tolerated.
+        self.assertEqual(present - set(families) - set(CONCURRENCY_DEFERRED), set())
+        for family, names in CONCURRENCY_FAMILIES.items():
+            for name in sorted(names & present):
+                with self.subTest(workflow=name, family=family):
+                    self.assertEqual(
+                        concurrency_problems(family, workflows()[name]['concurrency']), [])
+
+    def test_the_concurrency_rule_rejects_a_cancelled_push_or_writer(self):
+        documents = workflows()
+        integrity = dict(documents[REQUIRED_JOB[0]]['concurrency'], **{'cancel-in-progress': True})
+        self.assertIn(f'cancel-in-progress must be {PULL_REQUEST_ONLY}',
+                      concurrency_problems('pull-request-and-evidence', integrity))
+        shared = {'group': 'repository-integrity-${{ github.ref }}',
+                  'cancel-in-progress': PULL_REQUEST_ONLY}
+        self.assertEqual(concurrency_problems('pull-request-and-evidence', shared),
+                         ['the group does not name the pull request',
+                          'a push or manual run does not have a group of its own'])
+        writer = dict(documents['labels-sync.yml']['concurrency'], **{'cancel-in-progress': True})
+        self.assertEqual(concurrency_problems('writer', writer), ['a writer can be cancelled'])
+        self.assertEqual(concurrency_problems('writer', {'group': 'x'}),
+                         ['a writer can be cancelled'])
+        stale = {'group': 'closing-keywords-${{ github.ref }}', 'cancel-in-progress': False}
+        self.assertEqual(concurrency_problems('pull-request', stale),
+                         ['the group does not name the pull request',
+                          'a superseded pull request run is not cancelled'])
+
     def test_integrity_runs_on_pull_requests_and_on_protected_pushes_only(self):
         triggers = workflows()[REQUIRED_JOB[0]]['on']
         # A task branch's head is checked by its pull request run; a second
@@ -670,7 +746,12 @@ class WorkflowControlTests(unittest.TestCase):
         document = workflows()['closing-keywords.yml']
         self.assertEqual(document['on'], {'pull_request': {
             'types': ['opened', 'synchronize', 'reopened', 'edited']}})
-        self.assertIn('github.event.pull_request.number', document['concurrency']['group'])
+        group = document['concurrency']['group']
+        self.assertIn('github.event.pull_request.number', group)
+        # A run for an edit the job skips has a group of its own: sharing the
+        # pull request's group, it would cancel a running check and then skip.
+        self.assertIn(SKIPPED_EDIT, group)
+        self.assertIn("format('-skipped-{0}', github.run_id)", group)
         self.assertEqual(document['permissions'], {'contents': 'read'})
         self.assertEqual(list(document['jobs']), ['check'])
         job = document['jobs']['check']
@@ -679,7 +760,12 @@ class WorkflowControlTests(unittest.TestCase):
         # fail on a head commit that a deleted branch no longer reaches.
         self.assertEqual(job['permissions'],
                          {'contents': 'read', 'issues': 'read', 'pull-requests': 'read'})
-        self.assertEqual(job.get('if'), "github.event.pull_request.state == 'open'")
+        # An edit that changes neither the title, the body nor the base (which
+        # can change the mode) changes nothing the check reads, so it is skipped.
+        self.assertEqual(job.get('if'),
+                         "github.event.pull_request.state == 'open' && "
+                         "(github.event.action != 'edited' || github.event.changes.title || "
+                         "github.event.changes.body || github.event.changes.base)")
         checkout = next(step for step in job['steps']
                         if str(step.get('uses', '')).startswith('actions/checkout@'))
         self.assertEqual(checkout['with']['fetch-depth'], 0)
@@ -721,8 +807,17 @@ class WorkflowControlTests(unittest.TestCase):
 
     def test_scorecard_publishes_only_from_the_default_branch_of_a_public_repository(self):
         document = workflows()['scorecard.yml']
-        self.assertNotIn('pull_request', document['on'])
-        self.assertIn('schedule', document['on'])
+        self.assertEqual(set(document['on']),
+                         {'branch_protection_rule', 'push', 'schedule', 'workflow_dispatch'})
+        # A push to any other branch would start a run whose jobs all skip. The
+        # filter names the default branch; codeql_default_branch() in
+        # tools/check_repository.py fails while it names another.
+        self.assertIsInstance(document['on']['push'], dict, 'push needs a branch filter')
+        self.assertEqual(set(document['on']['push']), {'branches'})
+        branches = document['on']['push']['branches']
+        self.assertEqual(len(branches), 1, branches)
+        self.assertNotIn('*', branches[0])
+        self.assertIn('.github/workflows/scorecard.yml', check_repository.DEFAULT_BRANCH_WORKFLOWS)
         # Scheduled events carry no repository in their payload: the weekly
         # run must be exempt from the branch test, and the visibility is read
         # from the API in a job of its own.

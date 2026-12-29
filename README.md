@@ -186,7 +186,7 @@ flowchart LR
 | **Repository integrity** | The required check: Python, VBA, workflow, link, changelog, test-case and governance checks, with the unit tests |
 | **Minimum Python** | The unit tests on the minimum supported Python |
 | **CodeQL** | Code scanning of the Python, JavaScript and workflow code |
-| **OpenSSF Scorecard** | The supply-chain posture of the default branch; a run on any other branch skips the analysis |
+| **OpenSSF Scorecard** | The supply-chain posture of the default branch; it runs on pushes to that branch only, and a manual run on any other branch skips the analysis |
 | **Link check** | External links |
 | **Sync issue labels** · **Detect issue-label drift** | The live labels against `.github/labels.json`, never deleting one in use |
 | **Detect settings drift** | The live rulesets and the other settings a read-only token can read against `docs/setup/repository-settings.json`; the rest is listed as not checked |
@@ -211,7 +211,7 @@ Each workflow runs on the events of its `on:` block:
 | [**Keep milestones issue-only**](.github/workflows/pr-milestones.yml) | Pushes that change `.github/workflows/pr-milestones.yml`; pull requests (opened, reopened, edited, milestoned); daily at 03:17 UTC; manual runs |
 | [**Release**](.github/workflows/release.yml) | Pushes of the tags `v*.*.*`; manual runs |
 | [**Repository integrity**](.github/workflows/repository-integrity.yml) | Every pull request; pushes to `main`, `release/**`; manual runs |
-| [**OpenSSF Scorecard**](.github/workflows/scorecard.yml) | Branch protection rule changes; every push; weekly on Thursday at 05:41 UTC; manual runs |
+| [**OpenSSF Scorecard**](.github/workflows/scorecard.yml) | Branch protection rule changes; pushes to `main`; weekly on Thursday at 05:41 UTC; manual runs |
 | [**Detect settings drift**](.github/workflows/settings-drift.yml) | Daily at 04:41 UTC; manual runs |
 | [**Traffic history**](.github/workflows/traffic-history.yml) | Daily at 06:17 UTC; manual runs |
 <!-- END generated: workflow-triggers -->

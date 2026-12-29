@@ -15,9 +15,13 @@ name: OpenSSF Scorecard
 
 on:
   branch_protection_rule:
-  # No branch filter, so a renamed default branch needs no edit here; the job
-  # condition skips every other branch.
+  # Only the default branch, by its name in this repository: a push to any
+  # other branch would start a run whose jobs are all skipped. After renaming
+  # the default branch, rename it here too; the codeql-default-branch check of
+  # Repository integrity fails until then.
   push:
+    branches:
+      - main
   schedule:
     # Weekly, off the hour; GitHub may start scheduled runs late.
     - cron: "41 5 * * 4"
