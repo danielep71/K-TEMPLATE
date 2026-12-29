@@ -7,9 +7,10 @@
       "proofs": [
         "tests.test_check_repository.RunTest.test_the_tests_check_fails_on_a_failing_or_broken_test",
         "tests.test_run_tests.RunTestsTest.test_a_module_that_runs_fewer_tests_than_discovery_collected_fails",
+        "tests.test_run_tests.RunTestsTest.test_a_setup_that_fails_instead_of_skipping_fails_the_run",
         "tests.test_run_tests.RunTestsTest.test_a_discovery_that_cannot_run_fails_the_run"
       ],
-      "negative_claim": "a failing test, a test module that cannot be imported, a run that finds no test, a discovery that cannot run and a module that runs fewer tests than discovery collected fail the check",
+      "negative_claim": "a failing test or fixture, a test module that cannot be imported, a run that finds no test, a discovery that cannot run and a collected test that neither ran nor was skipped with its class or module fail the check",
       "state": "green"
     },
     {

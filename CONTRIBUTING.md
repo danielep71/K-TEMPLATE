@@ -222,8 +222,9 @@ To run one check, use its own command, such as
 `python tools/format_vba.py --check`, or
 `python -m unittest tests.test_check_links` for one test module. The `tests`
 check runs every module of `tests/` in its own process, one per CPU, and fails
-unless together they ran every test that `python -m unittest discover -s tests`
-collects; `python tools/run_tests.py --workers 1` runs them one after another.
+unless each test that `python -m unittest discover -s tests` collects ran or was
+skipped with its whole class or module; `python tools/run_tests.py --workers 1`
+runs them one after another.
 `python tools/format_vba.py --write` fixes what `vba-format` reports;
 re-import a rewritten module into the VBE before committing
 ([house style](docs/VBA_HOUSE_STYLE.md#source-representation)). To run Ruff

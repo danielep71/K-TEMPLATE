@@ -59,8 +59,34 @@ class RunTestsTest(unittest.TestCase):
             with self.subTest(workers=workers):
                 code, output = self.run_tests(workers)
                 self.assertEqual(code, 0, output)
-                self.assertIn("run-tests: PASS (ran 6 of 6 collected test(s), 2 skipped, "
-                              f"in 2 module(s) with {workers} worker(s))", output)
+                self.assertIn("run-tests: PASS (6 of 6 collected test(s) ran, 0 class(es) or "
+                              f"module(s) skipped as a whole, in 2 module(s) with {workers} "
+                              "worker(s))", output)
+
+    def test_a_class_or_module_skipped_as_a_whole_accounts_for_its_tests(self) -> None:
+        # unittest leaves such tests out of its count: the run still passes.
+        skipped_class = PASSING.replace(
+            "class Passing(unittest.TestCase):\n",
+            "class Passing(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n"
+            "        raise unittest.SkipTest('optional file absent')\n\n")
+        skipped_module = ("import unittest\n\n\ndef setUpModule():\n"
+                          "    raise unittest.SkipTest('not here')\n\n\n" + PASSING)
+        self.write({"test_a.py": PASSING, "test_b.py": skipped_class, "test_c.py": skipped_module})
+        code, output = self.run_tests()
+        self.assertEqual(code, 0, output)
+        self.assertIn("run-tests: PASS (3 of 9 collected test(s) ran, 2 class(es) or module(s) "
+                      "skipped as a whole", output)
+
+    def test_a_setup_that_fails_instead_of_skipping_fails_the_run(self) -> None:
+        broken = PASSING.replace(
+            "class Passing(unittest.TestCase):\n",
+            "class Passing(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n"
+            "        raise RuntimeError('broken fixture')\n\n")
+        self.write({"test_a.py": PASSING, "test_b.py": broken})
+        code, output = self.run_tests()
+        self.assertEqual(code, 1)
+        self.assertIn("run-tests: FAIL: test_b: 3 collected test(s) did not run", output)
+        self.assertIn("run-tests: FAIL: test_b: exit code 1", output)
 
     def test_a_failing_test_fails_the_run(self) -> None:
         self.write({"test_a.py": PASSING, "test_b.py": FAILING})
@@ -92,29 +118,37 @@ class RunTestsTest(unittest.TestCase):
                          ["test_a", "test_b", "test_c"])
 
     def test_a_module_that_runs_fewer_tests_than_discovery_collected_fails(self) -> None:
-        counts = {"test_a": 3, "test_b": 2}
-        outcomes = [Outcome("test_a", 0, "Ran 3 tests in 0.1s\n\nOK\n"),
-                    Outcome("test_b", 0, "Ran 1 test in 0.1s\n\nOK\n")]
-        self.assertEqual(run_tests.problems(counts, outcomes),
-                         ["test_b: ran 1 test(s), discovery collected 2"])
+        collected = ["test_a.A.test_1", "test_a.A.test_2", "test_b.B.test_1", "test_b.B.test_2"]
+        outcomes = [Outcome("test_a", 0, "", ("test_a.A.test_1", "test_a.A.test_2")),
+                    Outcome("test_b", 0, "", ("test_b.B.test_1",))]
+        self.assertEqual(run_tests.problems(collected, outcomes),
+                         ["test_b: 1 collected test(s) did not run, such as test_b.B.test_2"])
 
-    def test_a_module_whose_output_hides_the_count_or_whose_process_fails_fails(self) -> None:
-        counts = {"test_a": 1, "test_b": 1}
+    def test_a_skip_of_one_class_accounts_only_for_that_class(self) -> None:
+        collected = ["test_a.A.test_1", "test_a.AB.test_1", "test_a.B.test_1"]
+        outcomes = [Outcome("test_a", 0, "", ("test_a.B.test_1",),
+                            ("setUpClass (test_a.A)",))]
+        self.assertEqual(run_tests.problems(collected, outcomes),
+                         ["test_a: 1 collected test(s) did not run, such as test_a.AB.test_1"])
+
+    def test_a_test_that_discovery_did_not_collect_fails(self) -> None:
+        outcomes = [Outcome("test_a", 0, "", ("test_a.A.test_1", "test_a.A.test_9"))]
+        self.assertEqual(run_tests.problems(["test_a.A.test_1"], outcomes),
+                         ["test_a: 1 test(s) ran that discovery did not collect, such as "
+                          "test_a.A.test_9"])
+
+    def test_a_module_without_a_record_or_whose_process_fails_fails(self) -> None:
         outcomes = [Outcome("test_a", 0, "killed\n"),
-                    Outcome("test_b", -9, "Ran 1 test in 0.1s\n\nOK\n")]
-        self.assertEqual(run_tests.problems(counts, outcomes),
-                         ["test_a: the output does not say how many tests ran",
+                    Outcome("test_b", -9, "", ("test_b.B.test_1",))]
+        self.assertEqual(run_tests.problems(["test_a.A.test_1", "test_b.B.test_1"], outcomes),
+                         ["test_a: the process left no record of the tests it ran",
                           "test_b: exit code -9"])
 
-    def test_skips_are_read_from_the_verdict_line_only(self) -> None:
-        outcome = Outcome("test_a", 1, "test_x (m.T.test_x) ... skipped 'skipped=9'\n"
-                                       "Ran 4 tests in 0.1s\n\nFAILED (failures=1, skipped=2)\n")
-        self.assertEqual(outcome.skipped, 2)
-
     def test_discovery_of_this_repository_finds_every_test_module(self) -> None:
-        counts = run_tests.collect(ROOT / "tests")
-        self.assertEqual(set(counts), {path.stem for path in (ROOT / "tests").glob("test*.py")})
-        self.assertGreater(counts["test_run_tests"], 0)
+        collected = run_tests.collect(ROOT / "tests", ROOT)
+        self.assertEqual({run_tests.module_of(test_id) for test_id in collected},
+                         {path.stem for path in (ROOT / "tests").glob("test*.py")})
+        self.assertIn("test_run_tests.RunTestsTest.test_a_failing_test_fails_the_run", collected)
 
     def test_a_discovery_that_cannot_run_fails_the_run(self) -> None:
         output = io.StringIO()

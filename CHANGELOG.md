@@ -295,9 +295,9 @@ Use only the categories an entry needs.
 - The `tests` check of Repository integrity runs the unit tests in parallel,
   one test module per process and one process per CPU, with
   `tools/run_tests.py`. It still runs every test: it fails when a module's
-  process fails or when the modules together ran fewer tests than
-  `python -m unittest discover -s tests` collects. Locally the suite takes
-  25 seconds instead of 75 on four CPUs
+  process fails or when a test that `python -m unittest discover -s tests`
+  collects neither ran nor was skipped with its whole class or module. The
+  hosted job takes 52 seconds instead of 70, one billed minute instead of two
   ([#655](https://github.com/danielep71/K-TEMPLATE/issues/655)).
 - **Keep milestones issue-only** starts a job on a pull request event only
   where it can act: the removal when the event's payload shows a milestone,
