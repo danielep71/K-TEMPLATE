@@ -13,8 +13,7 @@ name: Closing keywords
 
 on:
   pull_request:
-    # edited: a new title, body or base changes what is checked; the job
-    # skips any other edit.
+    # edited: a new title, body or base changes what is checked.
     types:
       - opened
       - synchronize
@@ -25,14 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer run of the same pull request cancels the one it supersedes. A run
-  # for an edit that the job skips (see its condition) has a group of its own,
-  # so it never cancels a check that is still running.
-  group: >-
-    closing-keywords-pr-${{ github.event.pull_request.number }}${{
-    (github.event.action == 'edited' && !github.event.changes.title &&
-    !github.event.changes.body && !github.event.changes.base) &&
-    format('-skipped-{0}', github.run_id) || '' }}
+  group: closing-keywords-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 defaults:
@@ -45,15 +37,8 @@ jobs:
     # A closed or merged pull request has nothing left to check: its commits
     # have reached their base or never will. Once its head branch is deleted,
     # its head commit is not in the clone, so an edit of its title or body
-    # would fail the run instead of checking anything. An edit that changes
-    # neither the title, the body nor the base changes nothing it checks; a
-    # new base can change the mode, so it is checked again.
-    if: >-
-      github.event.pull_request.state == 'open' &&
-      (github.event.action != 'edited' ||
-      github.event.changes.title ||
-      github.event.changes.body ||
-      github.event.changes.base)
+    # would fail the run instead of checking anything.
+    if: github.event.pull_request.state == 'open'
     # A short job: the 1-CPU runner (docs/repo_governance/CI_USAGE.md#runner-classes).
     runs-on: ubuntu-slim
     timeout-minutes: 5

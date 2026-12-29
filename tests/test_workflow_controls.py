@@ -103,9 +103,6 @@ CONCURRENCY_FAMILIES = {
 }
 CONCURRENCY_DEFERRED = {'codeql.yml': '#658'}
 PULL_REQUEST_ONLY = "${{ github.event_name == 'pull_request' }}"
-# The edits that Closing keywords skips: an edit of neither the title, the body nor the base.
-SKIPPED_EDIT = ("(github.event.action == 'edited' && !github.event.changes.title && "
-                "!github.event.changes.body && !github.event.changes.base)")
 
 
 def concurrency_problems(family, concurrency):
@@ -746,12 +743,7 @@ class WorkflowControlTests(unittest.TestCase):
         document = workflows()['closing-keywords.yml']
         self.assertEqual(document['on'], {'pull_request': {
             'types': ['opened', 'synchronize', 'reopened', 'edited']}})
-        group = document['concurrency']['group']
-        self.assertIn('github.event.pull_request.number', group)
-        # A run for an edit the job skips has a group of its own: sharing the
-        # pull request's group, it would cancel a running check and then skip.
-        self.assertIn(SKIPPED_EDIT, group)
-        self.assertIn("format('-skipped-{0}', github.run_id)", group)
+        self.assertIn('github.event.pull_request.number', document['concurrency']['group'])
         self.assertEqual(document['permissions'], {'contents': 'read'})
         self.assertEqual(list(document['jobs']), ['check'])
         job = document['jobs']['check']
@@ -760,12 +752,7 @@ class WorkflowControlTests(unittest.TestCase):
         # fail on a head commit that a deleted branch no longer reaches.
         self.assertEqual(job['permissions'],
                          {'contents': 'read', 'issues': 'read', 'pull-requests': 'read'})
-        # An edit that changes neither the title, the body nor the base (which
-        # can change the mode) changes nothing the check reads, so it is skipped.
-        self.assertEqual(job.get('if'),
-                         "github.event.pull_request.state == 'open' && "
-                         "(github.event.action != 'edited' || github.event.changes.title || "
-                         "github.event.changes.body || github.event.changes.base)")
+        self.assertEqual(job.get('if'), "github.event.pull_request.state == 'open'")
         checkout = next(step for step in job['steps']
                         if str(step.get('uses', '')).startswith('actions/checkout@'))
         self.assertEqual(checkout['with']['fetch-depth'], 0)
