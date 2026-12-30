@@ -3,6 +3,10 @@
 
 Usage: python tools/devbuild/excel_run.py [--evidence FOLDER] [--timeout SECONDS]
                                          [--enable-timeout SECONDS] [--operator NAME]
+                                         [--unattended --lock FILE]
+                                         [--lock-timeout SECONDS]
+                                         [--macro-timeout SECONDS]
+       python tools/devbuild/excel_run.py --check-cleanup [--evidence FOLDER]
 
 Run it in a clean checkout of the candidate commit, on Windows with Excel
 installed. It replaces the steps of a run by hand
@@ -47,9 +51,29 @@ project object model:
    comparing the workbook's parts. It prints the report, and saves it
    beside the evidence folder as <folder>-report.txt, with how Excel ended.
 
+While Excel runs, a watchdog reads the script's output: past --timeout
+seconds for the whole run, or --macro-timeout seconds for one entry point,
+it records which dialog that instance showed, ends that instance, and only
+that one, by its process id and start time, and the run ends
+EXECUTION_TIMEOUT. The script also counts the Excel processes it did not
+start, and leaves them alone (excel-others:).
+
+The cleanup result is kept apart from the test result: the command writes
+it to <folder>-cleanup.txt, and --check-cleanup reads it and fails when the
+Excel instance of the run may still be running, whatever the tests found.
+
+On a self-hosted runner (docs/repo_governance/RUNNERS.md, "Excel on a
+self-hosted runner"), --unattended does not wait for Enable Content: the
+macros run at once from a trusted location, or the run fails. It needs
+--lock, a file every Excel job on the computer names: the command holds an
+operating-system lock on it while Excel runs, waiting up to --lock-timeout
+seconds for another job, and reports a previous job that left its Excel
+running (excel_lock.py).
+
 It exits 0 when the check passes, 1 when it fails or the run could not
 complete, and 2 for an invalid option, or when it is not run on Windows.
-Standard library only.
+--check-cleanup exits 0 when the cleanup passed and 1 otherwise, on any
+system. Standard library only.
 It reads the macro setting and the Trust access only; it changes neither.
 """
 
@@ -59,10 +83,14 @@ import argparse
 import base64
 import getpass
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -72,6 +100,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import build_workbook  # noqa: E402
 import check_excel_run  # noqa: E402
+import excel_lock  # noqa: E402
+import excel_process  # noqa: E402
 import vba_project  # noqa: E402
 
 DEFAULT_EVIDENCE = Path("test-results") / "excel-run"
@@ -97,6 +127,34 @@ QUIT_RESULTS = {
     "UNKNOWN": ("whether the Excel instance this run started has exited is not known: if "
                 "an Excel window of this run is left open, close it"),
 }
+
+
+# Seconds the script has, once the watchdog has ended its Excel, to finish its own
+# cleanup and print how Excel ended, before PowerShell itself is ended.
+WATCHDOG_GRACE = 15
+# Seconds an unattended run waits for the workbook's macros to run: nobody clicks
+# Enable Content, so they run at once from a trusted location or never.
+UNATTENDED_ENABLE_WAIT = 10
+# How Excel ended when the cleanup passed: it exited, the run ended it, or it was
+# never started.
+CLEANUP_PASSES = ("EXITED", "STOPPED", "NOT-STARTED")
+UNATTENDED_HINT = ("the workbook's macros did not run, and nobody can click Enable Content "
+                   "in an unattended run: on the runner, trust the folder the job builds the "
+                   "workbook in (docs/repo_governance/RUNNERS.md, \"Excel on a self-hosted "
+                   "runner\"), then run the job again")
+
+
+@dataclass
+class Watch:
+    """What the watchdog of run_excel saw: the Excel process the script started (id
+    and start time), the entry point running, and, if it stepped in, why, what the
+    dialog check found and how ending Excel went (a key of QUIT_RESULTS)."""
+
+    owned: tuple[int, int] | None = None
+    macro: str | None = None
+    fired: str | None = None
+    dialogs: str | None = None
+    ended: str | None = None
 
 
 class RunError(Exception):
@@ -297,14 +355,19 @@ def powershell_script(workbook: Path, folder: Path, fixtures: Path,
     its window, and the process start time. After Quit it waits up to ``quit_wait``
     seconds for that process to exit, then ends it, but only while its name is EXCEL
     and its start time is the one recorded, so that a process that reuses the id is
-    never touched; it prints EXCEL-QUIT= with the result (QUIT_RESULTS). Its exit
-    code says how the run ended (OUTCOME_BY_EXIT)."""
+    never touched; it prints EXCEL-QUIT= with the result (QUIT_RESULTS). For the
+    watchdog of run_excel, it prints EXCEL-PROCESS= with that id and start time,
+    and EXCEL-MACRO= and EXCEL-MACRO-DONE= around each entry point. Last, it prints
+    EXCEL-OTHERS= with how many other Excel processes run, which it leaves alone.
+    Its exit code says how the run ended (OUTCOME_BY_EXIT)."""
     calls = "\n".join(
-        f"""        try {{
+        f"""        Write-Output ("EXCEL-MACRO=" + {quoted(entry)})
+        try {{
             [void]$excel.Run($prefix + {quoted(entry)}, $evidence, $fixtures)
         }} catch {{
             if (-not $failure) {{ $failure = {quoted(entry + ": ")} + $_.Exception.Message }}
-        }}""" for entry in entry_points)
+        }}
+        Write-Output ("EXCEL-MACRO-DONE=" + {quoted(entry)})""" for entry in entry_points)
     return f"""$ErrorActionPreference = 'Stop'
 # Progress records would reach the caller as CLIXML on standard error.
 $ProgressPreference = 'SilentlyContinue'
@@ -342,6 +405,10 @@ public static class ExcelRunWindow {{
     }} catch {{
         $excelId = $null
         $excelStart = $null
+    }}
+    # For the watchdog and the machine lock: the id and start time, as a FILETIME.
+    if ($null -ne $excelId) {{
+        Write-Output ("EXCEL-PROCESS=" + $excelId + ";" + $excelStart.ToUniversalTime().ToFileTimeUtc())
     }}
     # Read only, for the host record: the macro policy is recorded, never set.
     Write-Output ("EXCEL-VERSION=" + $excel.Version)
@@ -418,6 +485,14 @@ public static class ExcelRunWindow {{
             }}
         }}
         if ($started) {{ Write-Output ("EXCEL-QUIT=" + $quit) }}
+        # Reported, never ended: the Excel processes this script did not start.
+        try {{
+            $others = @(Get-Process -Name EXCEL -ErrorAction SilentlyContinue |
+                Where-Object {{ $_.Id -ne $excelId }}).Count
+            Write-Output ("EXCEL-OTHERS=" + $others)
+        }} catch {{
+            Write-Output "EXCEL-OTHERS=UNKNOWN"
+        }}
     }}
 }}
 if ($failure -eq "NOT-ENABLED") {{
@@ -452,23 +527,120 @@ def encoded(script: str) -> str:
     return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
 
 
-def run_excel(script: str, timeout: int) -> tuple[int, str]:
-    command = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
-               encoded(script)]
+def powershell_command(script: str) -> list[str]:
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+            encoded(script)]
+
+
+def process_line(line: str) -> tuple[int, int] | None:
+    """The id and start time of an EXCEL-PROCESS= line, or None."""
+    name, separator, value = line.strip().partition("=")
+    if not separator or name != "EXCEL-PROCESS":
+        return None
+    process_id, _, start = value.partition(";")
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout,
-                                   check=False)
-    except subprocess.TimeoutExpired as error:
-        printed = error.stdout or ""
-        raise ExcelStopped(f"Excel did not finish within {timeout} s; close it, check for a "
-                           "dialog, then run TEST_Harness.ResetTests if it reports recovery",
-                           "EXECUTION_TIMEOUT",
-                           printed.decode(errors="replace") if isinstance(printed, bytes)
-                           else printed) from error
+        return int(process_id), int(start)
+    except ValueError:
+        return None
+
+
+def step_in(process: subprocess.Popen[str], watch: Watch, reason: str) -> None:
+    """End the Excel the script started, and only that one, then let the script
+    finish its cleanup; past WATCHDOG_GRACE, end PowerShell, the run's own child."""
+    watch.fired = reason
+    if watch.owned is not None:
+        watch.dialogs = excel_process.describe_dialogs(excel_process.dialogs(watch.owned[0]))
+        watch.ended = excel_process.end(*watch.owned, STOP_WAIT)
+    else:
+        watch.dialogs = excel_process.describe_dialogs(None)
+        watch.ended = check_excel_run.UNKNOWN
+    try:
+        process.wait(WATCHDOG_GRACE)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def observe(line: str, watch: Watch, on_process: Callable[[int, int], None] | None) -> str:
+    """Note in ``watch`` what a line of the script says; return MACRO when an entry
+    point starts, DONE when it returns, and an empty string otherwise."""
+    found = process_line(line)
+    if found is not None:
+        watch.owned = found
+        if on_process is not None:
+            on_process(*found)
+        return ""
+    name, _, value = line.strip().partition("=")
+    if name == "EXCEL-MACRO":
+        watch.macro = value
+        return "MACRO"
+    if name == "EXCEL-MACRO-DONE":
+        watch.macro = None
+        return "DONE"
+    return ""
+
+
+def run_excel(script: str, timeout: int, macro_timeout: int = 0, watch: Watch | None = None,
+              on_process: Callable[[int, int], None] | None = None,
+              command: Sequence[str] | None = None,
+              clock: Callable[[], float] = time.monotonic) -> tuple[int, str]:
+    """Run the script and return its exit code and output. A watchdog reads the output
+    as it comes: when the run lasts ``timeout`` seconds, or one entry point
+    ``macro_timeout`` seconds (0: no limit), it ends the Excel process the script
+    started, by its id and start time, records why in ``watch`` and raises
+    ExcelStopped (EXECUTION_TIMEOUT)."""
+    watch = watch if watch is not None else Watch()
+    try:
+        process = subprocess.Popen(list(command or powershell_command(script)),
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, errors="replace")
     except OSError as error:
         raise ExcelStopped(f"PowerShell could not be started: {error}", "UNAVAILABLE") \
             from error
-    return completed.returncode, (completed.stdout + completed.stderr).strip()
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def read() -> None:
+        assert process.stdout is not None
+        for line in process.stdout:
+            lines.put(line)
+        lines.put(None)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    printed: list[str] = []
+    started = clock()
+    macro_deadline: float | None = None
+    reason = None
+    while True:
+        deadline = min(started + timeout, macro_deadline or started + timeout)
+        try:
+            line = lines.get(timeout=max(0.0, min(deadline - clock(), 1.0)))
+        except queue.Empty:
+            line = ""
+        if line is None:
+            break
+        if line:
+            printed.append(line.rstrip("\r\n"))
+            seen = observe(line, watch, on_process)
+            if seen == "MACRO":
+                macro_deadline = clock() + macro_timeout if macro_timeout > 0 else None
+            elif seen == "DONE":
+                macro_deadline = None
+        if macro_deadline is not None and clock() >= macro_deadline:
+            reason = f"{watch.macro} ran longer than {macro_timeout} s"
+        elif clock() >= started + timeout:
+            reason = f"Excel did not finish within {timeout} s"
+        if reason:
+            step_in(process, watch, reason)
+            reader.join(5)
+            printed.extend(rest.rstrip("\r\n") for rest in list(lines.queue) if rest)
+            raise ExcelStopped(f"{reason}; the watchdog ended the Excel instance this run "
+                               f"started ({watch.ended}), and {watch.dialogs}. Close any "
+                               "dialog, then run TEST_Harness.ResetTests if it reports "
+                               "recovery", "EXECUTION_TIMEOUT", "\n".join(printed).strip())
+    process.wait()
+    reader.join(5)
+    return process.returncode, "\n".join(printed).strip()
 
 
 # The exit code of the PowerShell script when the macros were never enabled.
@@ -484,8 +656,96 @@ ENABLE_HINT = ("Excel opens the workbook now. If it shows a yellow bar SECURITY 
                "until it closes.")
 
 
+def cleanup_path(folder: Path) -> Path:
+    """The cleanup record, beside the evidence folder."""
+    return folder.parent / f"{folder.name}-cleanup.txt"
+
+
+def excel_others(output: str) -> str:
+    """How many Excel processes the run did not start were running at its end."""
+    result = check_excel_run.UNKNOWN
+    for line in output.splitlines():
+        name, separator, value = line.strip().partition("=")
+        if separator and name == "EXCEL-OTHERS" and value.strip().isdigit():
+            result = value.strip()
+    return result
+
+
+def cleanup_fields(quit_result: str, watch: Watch, others: str) -> dict[str, str]:
+    """The cleanup record: how Excel ended, what the watchdog did, the Excel processes
+    left alone, and the result. The cleanup passes when the Excel instance the run
+    started is gone, or was never started."""
+    gone = watch.ended in ("STOPPED", "EXITED") if watch.fired else quit_result in CLEANUP_PASSES
+    return {"excel-quit": quit_result,
+            "watchdog": (f"{watch.fired}; {watch.dialogs}; Excel {watch.ended}" if watch.fired
+                         else "none"),
+            "excel-others": others,
+            "cleanup": "PASS" if gone else "FAIL"}
+
+
+def write_cleanup(path: Path, fields: Mapping[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{name}={value}\n" for name, value in fields.items()),
+                    encoding="utf-8")
+
+
+def check_cleanup(folder: Path) -> int:
+    """Print the cleanup record of the run with this evidence folder; 0 when the
+    cleanup passed, 1 when it failed or no run left a record."""
+    path = cleanup_path(folder)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        print(f"excel-cleanup: FAIL (no cleanup record at {path}: the run did not start, "
+              "or stopped before it wrote one)")
+        return 1
+    fields = dict(line.partition("=")[::2] for line in text.splitlines() if "=" in line)
+    for name, value in fields.items():
+        print(f"{name}: {value}")
+    if fields.get("cleanup") == "PASS":
+        print("excel-cleanup: PASS")
+        return 0
+    print("excel-cleanup: FAIL (the Excel instance this run started may still be running: "
+          "close it on the runner, docs/repo_governance/RUNNERS.md, \"Excel on a self-hosted "
+          "runner\")")
+    return 1
+
+
+def run_name() -> str:
+    """The workflow run that holds the lock, for the next holder's report."""
+    if os.environ.get("GITHUB_RUN_ID"):
+        return (f"{os.environ['GITHUB_RUN_ID']}/{os.environ.get('GITHUB_RUN_ATTEMPT', '1')} "
+                f"{os.environ.get('GITHUB_JOB', '')}").strip()
+    return f"local {getpass.getuser()}"
+
+
+def take_lock(lock: Path, timeout: int) -> excel_lock.Holder:
+    """Take the machine-wide lock, and report a previous holder that left it."""
+    try:
+        holder = excel_lock.acquire(lock, timeout, run=run_name())
+    except excel_lock.LockTimeout as error:
+        raise RunError(str(error)) from error
+    print(f"excel-lock: held {lock}")
+    if holder.abandoned:
+        print(excel_lock.abandoned_report(holder.abandoned))
+    return holder
+
+
+def print_cleanup(quit_result: str, fields: Mapping[str, str], cleanup: Path) -> None:
+    print(quit_line(quit_result if quit_result in QUIT_RESULTS else check_excel_run.UNKNOWN))
+    if fields["watchdog"] != "none":
+        print(f"excel-watchdog: {fields['watchdog']}")
+    print(f"excel-others: {fields['excel-others']} Excel process(es) this run did not start, "
+          "left alone")
+    print(f"excel-cleanup: {fields['cleanup']} (recorded in {cleanup}; the cleanup step "
+          "checks it with --check-cleanup)")
+
+
 def record(root: Path, folder: Path, timeout: int, enable_timeout: int = 300,
-           operator: str | None = None) -> int:
+           operator: str | None = None, unattended: bool = False, lock: Path | None = None,
+           lock_timeout: int = 1800, macro_timeout: int = 0) -> int:
+    cleanup = cleanup_path(folder)
+    write_cleanup(cleanup, cleanup_fields("NOT-STARTED", Watch(), check_excel_run.UNKNOWN))
     policy = check_excel_run.working_policy(root)
     workbook = root / WORKBOOK
     built = build_workbook.build(root, check_excel_run.REBUILT_CONFIGURATION, workbook)
@@ -497,29 +757,55 @@ def record(root: Path, folder: Path, timeout: int, enable_timeout: int = 300,
     probe = f"{Path(policy.harness).stem}.LastResult"
     script = powershell_script(workbook, folder.resolve(), (root / FIXTURES).resolve(),
                                entry_points(policy), probe, enable_timeout)
+    holder = take_lock(lock, lock_timeout) if lock is not None else None
     print(f"running {', '.join(entry_points(policy))} in Excel ...")
-    print(ENABLE_HINT)
+    if not unattended:
+        print(ENABLE_HINT)
     host = {"operator": operator or getpass.getuser(), "started": now(),
             "references": "; ".join(built_references()),
             "compile": check_excel_run.COMPILE_ON_DEMAND}
+    watch = Watch()
+
+    def started(process_id: int, start: int) -> None:
+        # Until the run ends, a crash leaves a failed cleanup on record.
+        write_cleanup(cleanup, cleanup_fields(check_excel_run.UNKNOWN, Watch(),
+                                              check_excel_run.UNKNOWN))
+        if holder is not None:
+            excel_lock.note_excel(holder, process_id, start)
+
     stopped: ExcelStopped | None = None
+    leftover = True
     try:
-        code, output = run_excel(script, timeout)
-    except ExcelStopped as error:
-        code, output, stopped = -1, error.output, error
-    host["finished"] = now()
-    if output:
-        print(output)
-    host["outcome"] = stopped.outcome if stopped else OUTCOME_BY_EXIT.get(code, "INCOMPLETE")
+        try:
+            code, output = run_excel(script, timeout, macro_timeout, watch, started)
+        except ExcelStopped as error:
+            code, output, stopped = -1, error.output, error
+        host["finished"] = now()
+        if output:
+            print(output)
+        host["outcome"] = stopped.outcome if stopped else OUTCOME_BY_EXIT.get(code,
+                                                                              "INCOMPLETE")
+        quit_result = excel_quit(output)
+        if host["outcome"] == "UNAVAILABLE" and quit_result == check_excel_run.UNKNOWN:
+            quit_result = "NOT-STARTED"
+        fields = cleanup_fields(quit_result, watch, excel_others(output))
+        write_cleanup(cleanup, fields)
+        leftover = fields["cleanup"] != "PASS"
+    finally:
+        if holder is not None:
+            # Released however the run ended; the record tells the next holder when
+            # the Excel instance of this run may still be running.
+            excel_lock.release(holder, leftover=leftover)
     host.update(excel_host(output), windows=windows_found())
     # Written however the run ended, so that a run that stopped early is recorded.
     (folder / policy.host).write_text(host_record(host), encoding="utf-8")
     print(f"{policy.host}: outcome={host['outcome']}")
-    quit_result = excel_quit(output)
-    print(quit_line(quit_result))
+    print_cleanup(quit_result, fields, cleanup)
     if stopped:
         raise stopped
     if code == NOT_ENABLED:
+        if unattended:
+            raise RunError(UNATTENDED_HINT)
         raise RunError(f"the workbook's macros were not enabled within {enable_timeout} s, so "
                        "nothing ran: run the command again and click Enable Content in Excel")
     if code not in (0, 3):
@@ -529,7 +815,8 @@ def record(root: Path, folder: Path, timeout: int, enable_timeout: int = 300,
     report = check_excel_run.report(built.commit, evidence)
     print(report)
     saved = folder.parent / f"{folder.name}-report.txt"
-    saved.write_text(with_quit(report, quit_result) + "\n", encoding="utf-8")
+    saved.write_text(with_quit(report, quit_result if quit_result in QUIT_RESULTS
+                               else check_excel_run.UNKNOWN) + "\n", encoding="utf-8")
     print(f"report saved to {saved}")
     return 1 if evidence.findings else 0
 
@@ -544,17 +831,37 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="seconds to wait for Enable Content (default: 300)")
     parser.add_argument("--operator", default=None,
                         help="who runs it, for the host record (default: the Windows user)")
+    parser.add_argument("--unattended", action="store_true",
+                        help="nobody watches: do not wait for Enable Content; needs --lock")
+    parser.add_argument("--lock", type=Path, default=None,
+                        help="the machine-wide lock file every Excel job on the machine names")
+    parser.add_argument("--lock-timeout", type=int, default=1800,
+                        help="seconds to wait for the lock (default: 1800)")
+    parser.add_argument("--macro-timeout", type=int, default=0,
+                        help="seconds one entry point may run before the watchdog ends "
+                             "Excel (default: 0, no limit)")
+    parser.add_argument("--check-cleanup", action="store_true",
+                        help="only check the cleanup record of the run with --evidence")
     parser.add_argument("--root", type=Path, default=ROOT)
     args = parser.parse_args(argv)
+    root = args.root.resolve()
+    folder = args.evidence if args.evidence is not None else root / DEFAULT_EVIDENCE
+    if args.check_cleanup:
+        return check_cleanup(folder)
+    if args.unattended:
+        if args.lock is None:
+            parser.error("--unattended needs --lock: one Excel job at a time on the machine")
+        args.enable_timeout = min(args.enable_timeout, UNATTENDED_ENABLE_WAIT)
     if args.enable_timeout >= args.timeout:
         parser.error("--enable-timeout must be shorter than --timeout")
+    if args.lock_timeout < 0 or args.macro_timeout < 0:
+        parser.error("--lock-timeout and --macro-timeout cannot be negative")
     if os.name != "nt":
         print("excel-run: SKIP (needs Windows with Excel; this records no evidence)")
         return 2
-    root = args.root.resolve()
-    folder = args.evidence if args.evidence is not None else root / DEFAULT_EVIDENCE
     try:
-        return record(root, folder, args.timeout, args.enable_timeout, args.operator)
+        return record(root, folder, args.timeout, args.enable_timeout, args.operator,
+                      args.unattended, args.lock, args.lock_timeout, args.macro_timeout)
     except (RunError, build_workbook.BuildError, check_excel_run.PolicyError, OSError) as error:
         print(f"FAIL: {error}")
         return 1
