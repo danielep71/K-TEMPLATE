@@ -65,6 +65,14 @@ Use only the categories an entry needs.
 
 ### Added
 
+- `tools/ci_portfolio.py` adds up the Actions usage of several repositories,
+  scaled to 30 days, and simulates it under scenario files that move jobs
+  between runner classes. It applies the plan's included amount once to the
+  portfolio total, prints the assumptions of every scenario, refuses to move
+  Excel work to a GitHub-hosted runner and reports local costs apart. Five
+  scenarios ship in `tools/ci_scenarios/`, from today's configuration to
+  hybrid execution with change-aware validation
+  ([#672](https://github.com/danielep71/K-TEMPLATE/issues/672)).
 - The Actions usage report places each job in a runner class from its labels
   and reports, per class and per workflow, the time jobs waited for a runner
   next to their execution time, failed and cancelled minutes, and for a

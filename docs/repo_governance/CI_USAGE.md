@@ -102,10 +102,106 @@ report instead of producing a partial total.
   name with run numbers and commit SHAs removed, with their size and
   retention.
 
+<a id="portfolio-and-scenarios"></a>
+
+## 💰 Portfolio and scenarios
+
+`tools/ci_portfolio.py` adds up several repositories and asks what they would
+cost under another runner configuration. It reads the exports that
+`tools/ci_usage.py --export` writes, or reads repositories live with the same
+read-only token:
+
+```sh
+GITHUB_TOKEN="$(gh auth token)" python tools/ci_portfolio.py OWNER/FIRST OWNER/SECOND --since 2026-12-01 --export-dir test-results/ci-portfolio/exports
+```
+
+```sh
+python tools/ci_portfolio.py test-results/ci-portfolio/exports/*.json --local-costs local-costs.json
+```
+
+A repository that cannot be read is listed under **Not readable** with the
+error, and the report covers the others. The report goes to
+`test-results/ci-portfolio/`, or to the folder `--output-dir` names, as
+`portfolio.json` and `portfolio.md`; the command also prints the Markdown.
+
+How the figures are built:
+
+- **Per job**: each job a runner picked up keeps its workflow file, name,
+  branch, event, runner class and running time. A scenario places it again,
+  bills it again rounded up to the whole minute, and prices it with
+  `tools/ci_prices.json`.
+- **30 days**: every figure is scaled to 30 days from the window of its own
+  repository, so that windows of different lengths add up.
+- **Included amount**: `included` in `tools/ci_prices.json` states the
+  monthly compute the account's plan includes, its source and the date it was
+  read. It belongs to the account, so it is applied once, to the portfolio
+  total, never per repository; the report gives the GitHub charges before and
+  after it. Self-hosted minutes do not use it.
+- **Visibility**: standard GitHub-hosted runners are free in public
+  repositories. A scenario either keeps each repository's visibility or treats
+  every repository as private. The list cost, the cost if every repository
+  were private, is always shown too.
+- **Not included**: artifact storage and the Actions cache, which the plan
+  bills separately.
+- **Provisional**: a window that ends today can hold runs that have not
+  finished. Their unfinished jobs have no known time and are left out of
+  every figure; the report names each repository affected, with the number
+  of unfinished runs and jobs, and is marked **Provisional**. Read the window
+  again once they have ended.
+
+### Scenario files
+
+`tools/ci_scenarios/` holds one JSON file per scenario, and the tool runs all
+of them unless `--scenario` names others:
+
+| File | Scenario |
+| --- | --- |
+| `1-current.json` | Today's workflows and runners, each repository with its visibility |
+| `2-private.json` | Every repository private, with today's workflows |
+| `3-private-lightweight.json` | Private, with the short governance jobs on `ubuntu-slim` |
+| `4-private-hybrid.json` | Private, lightweight runners, and Repository integrity and Minimum Python on a self-hosted Linux runner, except on Dependabot branches |
+| `5-hybrid-change-aware.json` | The hybrid scenario, with pull-request runs of Repository integrity shortened by change-aware validation |
+
+A scenario names itself, says whether it keeps each repository's
+visibility (`"visibility": "actual"`) or makes every repository private
+(`"private"`), and lists its assumptions as sentences: the report prints
+them above every figure of the scenario. Its moves are tried in order, and
+the first one that matches a job places it:
+
+| Key | Meaning |
+| --- | --- |
+| `workflow` | The workflow file name, or a pattern such as `*` (required) |
+| `job` | A regular expression the job's displayed name must match in full, regardless of case; default any |
+| `branch` | A pattern the run's branch must match, such as `dependabot/*`; default any |
+| `event` | A list of events the run must come from, such as `["pull_request"]`; default any |
+| `to` | The class the job runs in: `A`, `B`, `C` or `D` (required) |
+| `duration_factor` | A factor applied to the job's time before it is rounded; default 1 |
+| `run_share` | The share of its runs that still happen, above 0 and at most 1; default 1 |
+| `sku` | For a move to `D`, the GitHub-hosted price class to use instead of `linux` |
+
+A job no move matches keeps its runner. A move of Excel work, class C, to a
+GitHub-hosted class is refused, because no GitHub-hosted runner has Excel.
+Durations and shares are inputs, not measurements: state where each comes
+from in the assumptions, and replace an estimate once it has been measured.
+
+### Local costs
+
+`--local-costs FILE` adds the monthly cost of running the self-hosted
+runners, such as electricity, hardware depreciation and maintenance time:
+
+```json
+{"currency": "EUR", "per_month": {"electricity": 4.5, "maintenance": 20}, "assumptions": ["Two hours of maintenance a month at 10 EUR an hour."]}
+```
+
+The report shows them in their own section. They are not GitHub charges, and
+they are never added to any GitHub figure.
+
 ## 🚫 What it cannot see
 
-- The account's bill, included usage and discounts: they are on the billing
-  page of the account, not in the repository's API.
+- The account's bill and discounts: they are on the billing page of the
+  account, not in the repository's API. The portfolio report applies the
+  included amount stated in `tools/ci_prices.json`, not the account's
+  actual balance.
 - Actions cache usage and storage already accrued by artifacts that were
   deleted.
 - Runs older than the API keeps, and runs of workflows that were deleted
@@ -154,6 +250,7 @@ family's rule.
 
 ## 🔒 Private repositories
 
-The report reads the repository's own API and writes local files. It sends
-nothing to any other service, and the files can contain workflow and branch
-names: keep them out of public places when the repository is private.
+The report and the portfolio simulation read the repositories' own API and
+write local files. They send nothing to any other service, and the files can
+contain repository, workflow, job and branch names: keep them out of public
+places when a repository they cover is private.

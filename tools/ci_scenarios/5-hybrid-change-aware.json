@@ -1,0 +1,97 @@
+{
+  "name": "Optimised hybrid, change-aware validation",
+  "description": "Hybrid execution, with Repository integrity running only the checks a pull request's change needs.",
+  "visibility": "private",
+  "assumptions": [
+    "Every repository is private.",
+    "The governance jobs and the availability checks of the code-scanning and Scorecard workflows run on ubuntu-slim (class A); the analyses stay on the 2-core runner (class D).",
+    "ubuntu-slim has one CPU instead of two; these jobs mostly wait on API calls, so their time is assumed unchanged (factor 1.0).",
+    "Repository integrity and Minimum Python run on a self-hosted Linux runner (class B), except runs on Dependabot branches, which stay on the 2-core GitHub-hosted runner (class D), as the runner architecture requires.",
+    "Pull requests from forks are not told apart; a private repository with forks disabled has none.",
+    "The self-hosted runner is assumed as fast as the 2-core GitHub-hosted runner (factor 1.0) and always available; a fallback to class D when it is not would add hosted minutes.",
+    "Change-aware validation shortens pull-request runs of Repository integrity to 0.85 of their time, the estimate of a 15% fall in pull-request minutes; replace the factor with the measured one once it exists."
+  ],
+  "moves": [
+    {
+      "workflow": "repository-integrity.yml",
+      "branch": "dependabot/*",
+      "event": [
+        "pull_request"
+      ],
+      "to": "D",
+      "duration_factor": 0.85
+    },
+    {
+      "workflow": "repository-integrity.yml",
+      "event": [
+        "pull_request"
+      ],
+      "to": "B",
+      "duration_factor": 0.85
+    },
+    {
+      "workflow": "repository-integrity.yml",
+      "branch": "dependabot/*",
+      "to": "D"
+    },
+    {
+      "workflow": "repository-integrity.yml",
+      "to": "B"
+    },
+    {
+      "workflow": "minimum-python.yml",
+      "branch": "dependabot/*",
+      "to": "D"
+    },
+    {
+      "workflow": "minimum-python.yml",
+      "to": "B"
+    },
+    {
+      "workflow": "codeql.yml",
+      "job": "Analyze.*",
+      "to": "D"
+    },
+    {
+      "workflow": "scorecard.yml",
+      "job": "Scorecard analysis",
+      "to": "D"
+    },
+    {
+      "workflow": "closing-keywords.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "codeql.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "issue-triage.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "labels-drift.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "labels-sync.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "link-check.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "pr-milestones.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "scorecard.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "settings-drift.yml",
+      "to": "A"
+    }
+  ]
+}
