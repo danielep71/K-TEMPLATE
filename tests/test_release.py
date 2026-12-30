@@ -373,7 +373,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual([path.name for path in (archive, checksums)],
                          [BUNDLE_NAME, release.SUMS])
         facts = release.verify_published(REPOSITORY, "v1.2.0", runner=gh)
-        self.assertEqual([status for status, _ in facts], ["PASS"] * 7, facts)
+        self.assertEqual([status for status, _ in facts], ["PASS"] * 9, facts)
 
     def test_main_reports_and_exits(self) -> None:
         self.tag()
@@ -674,7 +674,13 @@ class FakeGh:
             "message": f"v1.2.0 - Release\n\nCandidate {COMMIT}.\nDeviations: none.\n",
             "object": {"type": "commit", "sha": COMMIT}}
         self.check_runs: list[dict[str, object]] = [
-            {"name": "Repository integrity", "conclusion": "success"}]
+            {"name": "Repository integrity", "conclusion": "success"},
+            {"name": "Analyze (python)", "conclusion": "success"},
+            {"name": "Analyze (actions)", "conclusion": "success"},
+            {"name": "Analyze pull request (python)", "conclusion": "failure"},
+            {"name": "Analyze (${{ matrix.language }})", "conclusion": "skipped"},
+            {"name": "Scorecard analysis", "conclusion": "success"}]
+        self.private: object = False
         self.release: dict[str, object] | None = {
             "tagName": "v1.2.0", "isDraft": False, "publishedAt": "2026-11-04T10:00:00Z",
             "url": f"https://github.com/{REPOSITORY}/releases/tag/v1.2.0",
@@ -705,7 +711,8 @@ class FakeGh:
             if path.lower().startswith(base.lower()):
                 path = base + path[len(base):]
             if path.lower() == base.rstrip("/").lower():
-                return self.json({"full_name": REPOSITORY, "name": "project"})
+                return self.json({"full_name": REPOSITORY, "name": "project",
+                                  "private": self.private})
             if path == base + "git/ref/tags/v1.2.0":
                 return self.json(self.tag_ref)
             if path == base + "git/tags/" + "d" * 40:
@@ -751,10 +758,13 @@ class VerifyPublishedTest(unittest.TestCase):
 
     def test_a_published_release_passes_with_one_line_per_fact(self) -> None:
         facts = self.facts()
-        self.assertEqual([status for status, _ in facts], ["PASS"] * 8, facts)
+        self.assertEqual([status for status, _ in facts], ["PASS"] * 10, facts)
         text = "\n".join(line for _, line in facts)
         for expected in (f"tag v1.2.0 is annotated and points at {COMMIT}",
                          f"Repository integrity succeeded on {COMMIT}",
+                         f"code scanning succeeded on {COMMIT}: Analyze (actions), "
+                         "Analyze (python)",
+                         f"OpenSSF Scorecard succeeded on {COMMIT}: Scorecard analysis",
                          "the release of v1.2.0 is published, not a draft",
                          f"the release notes name the candidate {COMMIT}",
                          f"exactly the expected assets: {BUNDLE_NAME}, SHA256SUMS",
@@ -906,15 +916,102 @@ class VerifyPublishedTest(unittest.TestCase):
         self.assertEqual(self.failures(), [f"gh attestation verify failed on {BUNDLE_NAME}: "
                                            "Error: no matching attestations found"])
 
-    def test_an_unattested_bundle_stated_in_the_notes_is_a_note(self) -> None:
+    def test_an_unattested_private_bundle_stated_in_the_notes_is_not_available(self) -> None:
         assert self.gh.release is not None
         self.gh.release["body"] = f"{self.gh.release['body']}\n{release.UNATTESTED}: this ...\n"
         self.gh.attested = False
+        self.gh.private = True
         facts = self.facts()
-        self.assertIn(("NOTE", f"{BUNDLE_NAME} is not attested, as the release notes state: "
-                               "record its absence as a deviation"), facts)
+        self.assertIn((release.NOT_AVAILABLE,
+                       f"build provenance attestation: {BUNDLE_NAME} is not attested, as the "
+                       "release notes state; this private repository does not enable "
+                       "RELEASE_ATTESTATIONS: record its absence as a deviation"), facts)
         self.assertNotIn("FAIL", [status for status, _ in facts])
+        self.assertFalse([text for status, text in facts
+                          if status == "PASS" and "attest" in text], facts)
         self.assertEqual(self.gh.attested_files, [])
+
+    def test_the_notes_cannot_excuse_the_attestation_unless_the_repository_is_private(
+            self) -> None:
+        assert self.gh.release is not None
+        self.gh.release["body"] = f"{self.gh.release['body']}\n{release.UNATTESTED}: this ...\n"
+        # Public, or a visibility GitHub does not report as a boolean.
+        for private in (False, None, "true"):
+            with self.subTest(private=private):
+                self.gh.private = private
+                self.gh.attested_files = []
+                facts = self.facts()
+                self.assertIn(("FAIL", f"the release notes state that {BUNDLE_NAME} is not "
+                                       f"attested, but GitHub does not report {REPOSITORY} as "
+                                       "private, and only a private repository may publish an "
+                                       "unattested bundle"), facts)
+                self.assertEqual(len(self.gh.attested_files), 1)
+                self.assertNotIn(release.NOT_AVAILABLE, [status for status, _ in facts])
+
+    def test_a_private_repository_reports_unrun_controls_as_not_available(self) -> None:
+        self.gh.private = True
+        self.gh.check_runs = [{"name": "Repository integrity", "conclusion": "success"},
+                              {"name": "Code scanning availability", "conclusion": "success"},
+                              {"name": "Analyze (${{ matrix.language }})",
+                               "conclusion": "skipped"},
+                              {"name": "Repository visibility", "conclusion": "success"}]
+        facts = self.facts()
+        self.assertIn((release.NOT_AVAILABLE,
+                       f"code scanning: no analysis ran on {COMMIT}; a private repository is "
+                       "analyzed only with GitHub Code Security and CODE_SCANNING set to "
+                       "enabled"), facts)
+        self.assertIn((release.NOT_AVAILABLE,
+                       f"OpenSSF Scorecard: no analysis ran on {COMMIT}; Scorecard runs only on "
+                       "a public repository, because it publishes its results"), facts)
+        self.assertEqual(release.not_available(facts), ["code scanning", "OpenSSF Scorecard"])
+        self.assertNotIn("FAIL", [status for status, _ in facts])
+        self.assertFalse([text for status, text in facts
+                          if status == "PASS" and ("scanning" in text or "Scorecard" in text)])
+
+    def test_a_private_repository_that_ran_code_scanning_reports_it_as_passed(self) -> None:
+        self.gh.private = True
+        facts = self.facts()
+        self.assertIn(("PASS", f"code scanning succeeded on {COMMIT}: Analyze (actions), "
+                               "Analyze (python)"), facts)
+        self.assertEqual(release.not_available(facts), [])
+
+    def test_an_unrun_or_failed_control_elsewhere_is_a_note_never_a_pass(self) -> None:
+        self.gh.check_runs = [{"name": "Repository integrity", "conclusion": "success"},
+                              {"name": "Analyze (python)", "conclusion": "failure"},
+                              {"name": "Analyze (actions)", "conclusion": "success"}]
+        facts = self.facts()
+        self.assertIn(("NOTE", f"code scanning did not succeed on {COMMIT}: Analyze (python): "
+                               "failure; review it before relying on the release"), facts)
+        self.assertIn(("NOTE", f"OpenSSF Scorecard: no analysis of {COMMIT} is among its "
+                               "check runs; review it before relying on the release"), facts)
+        self.assertEqual(release.not_available(facts), [])
+        self.assertNotIn("FAIL", [status for status, _ in facts])
+
+    def test_the_check_runs_are_read_page_by_page(self) -> None:
+        pages = {1: [{"name": "Repository integrity", "conclusion": "success"}],
+                 2: [{"name": "Analyze (python)", "conclusion": "success"}],
+                 3: [{"name": "Scorecard analysis", "conclusion": "success"}]}
+        calls = []
+
+        def runner(arguments: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
+            calls.append(arguments[-1])
+            page = int(str(arguments[-1]).rsplit("page=", 1)[-1])
+            payload = {"total_count": 3, "check_runs": pages[page]}
+            return subprocess.CompletedProcess([], 0, stdout=json.dumps(payload).encode(),
+                                               stderr=b"")
+
+        facts = release.security_controls(REPOSITORY, COMMIT, False, runner)
+        self.assertEqual([status for status, _ in facts], ["PASS", "PASS"], facts)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all("per_page=100" in call for call in calls), calls)
+
+    def test_unreadable_check_runs_report_no_control_as_passed(self) -> None:
+        def runner(arguments: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"HTTP 502")
+
+        [(status, text)] = release.security_controls(REPOSITORY, COMMIT, True, runner)
+        self.assertEqual(status, "NOTE")
+        self.assertIn("code scanning and OpenSSF Scorecard are not reported", text)
 
     def test_an_open_milestone_fails(self) -> None:
         self.gh.milestone = {"title": "v1.2.0 - Release", "state": "open", "open_issues": 0}
@@ -929,7 +1026,7 @@ class VerifyPublishedTest(unittest.TestCase):
 
     def test_the_repository_is_checked_under_its_canonical_name(self) -> None:
         found = release.verify_published("Owner/Project", "v1.2.0", 7, None, self.gh)
-        self.assertEqual([status for status, _ in found], ["PASS"] * 8, found)
+        self.assertEqual([status for status, _ in found], ["PASS"] * 10, found)
         self.assertIn(f"exactly the expected assets: {BUNDLE_NAME}, SHA256SUMS",
                       "\n".join(text for _, text in found))
         call = next(args for args in self.gh.calls if args[0] == "attestation")
@@ -954,11 +1051,26 @@ class VerifyPublishedTest(unittest.TestCase):
             self.gh.attested = False
             self.assertEqual(release.main(arguments), 1)
         lines = output.getvalue().splitlines()
-        self.assertEqual(lines[8], "release-verify-published: PASS (v1.2.0)")
-        self.assertTrue(all(line.startswith("PASS: ") for line in lines[:8]), lines)
+        self.assertEqual(lines[10], "release-verify-published: PASS (v1.2.0)")
+        self.assertTrue(all(line.startswith("PASS: ") for line in lines[:10]), lines)
         self.assertIn(f"FAIL: gh attestation verify failed on {BUNDLE_NAME}: "
                       "Error: no matching attestations found", lines)
         self.assertEqual(lines[-1], "release-verify-published: FAIL (v1.2.0)")
+
+    def test_main_names_every_control_that_is_not_available(self) -> None:
+        assert self.gh.release is not None
+        self.gh.release["body"] = f"{self.gh.release['body']}\n{release.UNATTESTED}: this ...\n"
+        self.gh.private = True
+        self.gh.check_runs = [{"name": "Repository integrity", "conclusion": "success"}]
+        arguments = ["verify-published", "v1.2.0", "--repository", REPOSITORY]
+        with mock.patch("release.run_gh", self.gh), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(release.main(arguments), 0)
+        lines = output.getvalue().splitlines()
+        self.assertEqual(len([line for line in lines if line.startswith("NOT AVAILABLE: ")]), 3)
+        self.assertEqual(lines[-1], "release-verify-published: PASS (v1.2.0); not available, "
+                                    "so not passed: code scanning, OpenSSF Scorecard, build "
+                                    "provenance attestation")
 
     def test_an_asset_record_is_file_equals_sha256(self) -> None:
         self.assertEqual(release.asset_record("a=b.xlsm=" + "A" * 64), ("a=b.xlsm", "a" * 64))

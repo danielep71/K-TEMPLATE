@@ -402,9 +402,20 @@ and ends with `release-verify-published: PASS (vX.Y.Z)` only when:
   printed with the asset, part and kind. A file named like a package that is
   not one, such as an encrypted workbook, cannot be checked and fails;
 - `gh attestation verify` passes on the bundle, as built by the **Release**
-  workflow at the tag. When the notes state that the bundle is not attested,
-  the command prints a `NOTE` instead: record the absence as a deviation;
+  workflow at the tag. Only on a private repository, and only when the notes
+  state that the bundle is not attested, the command prints
+  `NOT AVAILABLE` instead: record the absence as a deviation. Anywhere else
+  the notes cannot excuse the attestation, and saying it is missing fails;
 - the milestone is closed and has no open issue.
+
+It also reports whether code scanning and OpenSSF Scorecard succeeded on the
+commit, from its check runs: `PASS` when they did, `NOT AVAILABLE` on a
+private repository where they did not run, and otherwise a `NOTE` with what
+it found. These lines never fail the command, and a control that did not run
+is never a pass: the last line then reads
+`release-verify-published: PASS (vX.Y.Z); not available, so not passed: …`
+and names each one
+([private repositories](docs/repo_governance/PRIVATE_REPOSITORIES.md)).
 
 Keep its output with the certification record. Then check that a fresh clone
 of the tag passes the commands of step 3.
@@ -496,7 +507,8 @@ Keep with the release, in its certification issue and the release notes:
   tag message, or the invariant 4 deviation;
 - the distribution review;
 - the tag name and its target;
-- the output of `tools/release.py verify-published`;
+- the output of `tools/release.py verify-published`, with each control it
+  reports `NOT AVAILABLE` listed apart from the ones that passed;
 - the checks of the published workbook and the user manual, if attached;
 - every deviation.
 

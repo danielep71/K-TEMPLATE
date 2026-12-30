@@ -61,7 +61,11 @@ jobs:
             echo "public=true" >> "$GITHUB_OUTPUT"
           else
             echo "public=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Scorecard skipped: the repository is ${visibility}."
+            # Not a pass: the summary says the control did not run
+            # (docs/repo_governance/PRIVATE_REPOSITORIES.md).
+            reason="the repository is ${visibility}, and Scorecard publishes its results"
+            echo "::notice::NOT AVAILABLE: OpenSSF Scorecard (${reason})."
+            echo "NOT AVAILABLE: OpenSSF Scorecard (${reason}); no analysis ran." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   analysis:

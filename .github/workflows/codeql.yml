@@ -93,7 +93,11 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Code scanning skipped: the repository is ${visibility} and CODE_SCANNING is not \"enabled\"."
+            # Not a pass: the summary says the control did not run
+            # (docs/repo_governance/PRIVATE_REPOSITORIES.md).
+            reason="the repository is ${visibility} and CODE_SCANNING is not \"enabled\""
+            echo "::notice::NOT AVAILABLE: code scanning (${reason})."
+            echo "NOT AVAILABLE: code scanning (${reason}); no analysis ran." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Check out the language chooser of the base commit

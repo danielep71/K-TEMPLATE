@@ -138,6 +138,61 @@ ARTIFACT_RETENTION = {
 CI_USAGE_GUIDE = 'docs/repo_governance/CI_USAGE.md'
 
 
+# The security controls a repository may not have. For each: the step that
+# decides, the jobs it gates and the capability its NOT AVAILABLE summary line
+# names (docs/repo_governance/PRIVATE_REPOSITORIES.md). A gated job whose skip
+# path writes no such line would read as a pass.
+CAPABILITY_GATES = {
+    'code scanning': ('codeql.yml', 'availability', 'Check visibility and opt-in',
+                      ['analyze', 'analyze-pr']),
+    'OpenSSF Scorecard': ('scorecard.yml', 'visibility', 'Read the repository visibility',
+                          ['analysis']),
+    'build provenance attestation': ('release.yml', 'draft', 'Create the draft release',
+                                     ['attest']),
+}
+# Hosts that are GitHub itself.
+GITHUB_HOSTS = {'github.com', 'api.github.com'}
+# Every action a workflow uses, and where it sends data. Only an action marked
+# PUBLIC_ONLY sends anything outside GitHub, and its job runs only on a public
+# repository.
+PUBLIC_ONLY = 'publishes outside GitHub: public repositories only'
+ACTION_DESTINATIONS = {
+    'actions/attest-build-provenance': "GitHub; a private repository's attestation stays in "
+                                       "GitHub's own Sigstore instance",
+    'actions/checkout': 'GitHub',
+    'actions/create-github-app-token': 'GitHub',
+    'actions/download-artifact': 'GitHub',
+    'actions/setup-node': 'downloads Node.js; sends nothing',
+    'actions/setup-python': 'downloads Python; sends nothing',
+    'actions/upload-artifact': 'GitHub',
+    'github/codeql-action/analyze': 'GitHub',
+    'github/codeql-action/init': 'GitHub',
+    'github/codeql-action/upload-sarif': 'GitHub',
+    'ossf/scorecard-action': PUBLIC_ONLY,
+}
+# Every run step that reaches the network outside GitHub's own tools, and
+# what it sends. None sends repository content, reports or metadata.
+OUTBOUND_STEPS = {
+    ('link-check.yml', 'external', 'Check relative links, anchors and external links'):
+        "requests each external link of the Markdown files; sends only the request, and "
+        "never requests this repository's own URLs",
+    ('minimum-python.yml', 'minimum-python', 'Install pinned configuration parser'):
+        'downloads a hash-locked package from PyPI',
+    ('repository-integrity.yml', 'repository-integrity', 'Install pinned configuration parser'):
+        'downloads a hash-locked package from PyPI',
+    ('repository-integrity.yml', 'repository-integrity',
+     'Install hash-locked Python quality tools'): 'downloads hash-locked packages from PyPI',
+    ('repository-integrity.yml', 'repository-integrity', 'Install checksum-verified actionlint'):
+        'downloads a checksum-verified release from github.com',
+    ('traffic-history.yml', 'collect', 'Fetch traffic from the GitHub API'):
+        'reads the GitHub REST API',
+}
+NETWORK_COMMANDS = re.compile(r'\b(?:curl|wget|nc|scp|rsync|ssh|ftp|npm|npx)\b|pip install'
+                              r'|--external')
+UPLOAD_OPTIONS = re.compile(r'(?:^|\s)(?:-T|--upload-file|-d|--data[\w-]*|-F|--form[\w-]*'
+                            r'|--post[\w-]*|-X\s*(?:POST|PUT|PATCH))(?=\s|=|$)')
+
+
 PINNED = re.compile(r'^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$')
 DOCKER_PINNED = re.compile(r'^docker://[^@\s]+@sha256:[0-9a-f]{64}$')
 # The version a pin stands for, after it on the same line: "# v4.39.1".
@@ -1849,6 +1904,187 @@ class TrafficAlertScriptTests(unittest.TestCase):
         self.assertIn('::error::No open milestone due after the collection date 2026-10-14',
                       result.stdout)
         self.assertFalse([call for call in calls if call.startswith('issue')], calls)
+
+
+def run_step(run, environment, stubs, folder):
+    """Run a step's script as GitHub's bash does, with commands replaced by stubs."""
+    bin_folder = Path(folder, 'bin')
+    bin_folder.mkdir()
+    for name, script in stubs.items():
+        stub = bin_folder / name
+        stub.write_text(f'#!/bin/sh\n{script}\n', encoding='utf-8')
+        stub.chmod(0o755)
+    summary, output = Path(folder, 'summary'), Path(folder, 'output')
+    summary.write_text('', encoding='utf-8')
+    output.write_text('', encoding='utf-8')
+    env = {**os.environ, **environment,
+           'PATH': f"{bin_folder}{os.pathsep}{os.environ['PATH']}",
+           'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(summary),
+           'GITHUB_REPOSITORY': 'owner/project'}
+    completed = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail',
+                                '-c', run], env=env, cwd=folder, capture_output=True,
+                               text=True, check=False)
+    return (completed.returncode, output.read_text(encoding='utf-8'),
+            summary.read_text(encoding='utf-8'), completed.stdout)
+
+
+def step_named(workflow, job, name):
+    return next(step for step in workflows()[workflow]['jobs'][job]['steps']
+                if step.get('name') == name)
+
+
+@unittest.skipUnless(shutil.which('bash'), 'needs bash')
+class PrivateProfileTests(unittest.TestCase):
+    """The workflows in a private repository on a plan without GitHub Code
+    Security or Enterprise Cloud: every control that cannot run says so, and
+    nothing leaves GitHub."""
+
+    def test_every_gated_job_writes_not_available_on_its_skip_path(self):
+        for capability, (workflow, job, step, gated) in CAPABILITY_GATES.items():
+            with self.subTest(capability=capability):
+                run = step_named(workflow, job, step)['run']
+                line = next((line for line in run.splitlines()
+                             if f'NOT AVAILABLE: {capability} (' in line
+                             and 'GITHUB_STEP_SUMMARY' in line), None)
+                if line is None:
+                    # A line continued onto the next one.
+                    joined = run.replace('\\\n', ' ')
+                    line = next((line for line in joined.splitlines()
+                                 if f'NOT AVAILABLE: {capability} (' in line
+                                 and 'GITHUB_STEP_SUMMARY' in line), None)
+                self.assertIsNotNone(line, f'{workflow} {step} writes no NOT AVAILABLE line')
+                for gated_job in gated:
+                    condition = str(workflows()[workflow]['jobs'][gated_job].get('if', ''))
+                    self.assertTrue(condition, f'{workflow} {gated_job} is not gated')
+
+    def test_code_scanning_reports_not_available_in_the_private_profile(self):
+        run = step_named(*CAPABILITY_GATES['code scanning'][:3])['run']
+        cases = (('public', '', 'true'), ('private', '', 'false'), ('internal', '', 'false'),
+                 ('private', 'disabled', 'false'), ('private', 'enabled', 'true'))
+        for visibility, opt_in, enabled in cases:
+            with self.subTest(visibility=visibility, opt_in=opt_in), \
+                    tempfile.TemporaryDirectory() as folder:
+                status, output, summary, _ = run_step(
+                    run, {'CODE_SCANNING': opt_in, 'GH_TOKEN': 'x'},
+                    {'gh': f'echo {visibility}'}, folder)
+                self.assertEqual(status, 0)
+                self.assertEqual(output, f'enabled={enabled}\n')
+                if enabled == 'true':
+                    self.assertEqual(summary, '')
+                else:
+                    self.assertEqual(summary, f'NOT AVAILABLE: code scanning (the repository is '
+                                              f'{visibility} and CODE_SCANNING is not '
+                                              f'"enabled"); no analysis ran.\n')
+                self.assertNotIn('pass', summary.lower())
+        # A visibility that cannot be read fails the job: no analysis is
+        # skipped quietly.
+        with tempfile.TemporaryDirectory() as folder:
+            status, output, summary, _ = run_step(run, {'CODE_SCANNING': ''},
+                                                  {'gh': 'exit 1'}, folder)
+            self.assertNotEqual(status, 0)
+            self.assertEqual((output, summary), ('', ''))
+
+    def test_scorecard_reports_not_available_in_the_private_profile(self):
+        run = step_named(*CAPABILITY_GATES['OpenSSF Scorecard'][:3])['run']
+        for visibility, public in (('public', 'true'), ('private', 'false'),
+                                   ('internal', 'false')):
+            with self.subTest(visibility=visibility), tempfile.TemporaryDirectory() as folder:
+                status, output, summary, _ = run_step(run, {'GH_TOKEN': 'x'},
+                                                      {'gh': f'echo {visibility}'}, folder)
+                self.assertEqual((status, output), (0, f'public={public}\n'))
+                self.assertEqual(summary, '' if public == 'true' else
+                                 f'NOT AVAILABLE: OpenSSF Scorecard (the repository is '
+                                 f'{visibility}, and Scorecard publishes its results); no '
+                                 'analysis ran.\n')
+        with tempfile.TemporaryDirectory() as folder:
+            status, output, summary, _ = run_step(run, {}, {'gh': 'exit 1'}, folder)
+            self.assertNotEqual(status, 0)
+            self.assertEqual((output, summary), ('', ''))
+
+    def test_an_unattested_release_says_so_in_its_notes_and_summary(self):
+        run = step_named(*CAPABILITY_GATES['build provenance attestation'][:3])['run']
+        for attested in ('success', 'skipped'):
+            with self.subTest(attested=attested), tempfile.TemporaryDirectory() as folder:
+                Path(folder, 'dist').mkdir()
+                Path(folder, 'dist', 'project-1.2.0-source.tar.gz').write_bytes(b'bundle')
+                status, _, summary, stdout = run_step(
+                    run, {'GH_TOKEN': 'x', 'TAG': 'v1.2.0', 'ATTESTED': attested},
+                    {'git': 'exit 0', 'python': 'echo "v1.2.0 - Release"',
+                     'gh': 'echo "gh $*"; cat notes.md'}, folder)
+                self.assertEqual(status, 0)
+                self.assertIn('gh release create v1.2.0 --draft', stdout)
+                if attested == 'success':
+                    self.assertEqual(summary, '')
+                    self.assertNotIn('no build provenance attestation', stdout)
+                else:
+                    self.assertEqual(summary, 'NOT AVAILABLE: build provenance attestation '
+                                              '(this private repository does not enable '
+                                              'RELEASE_ATTESTATIONS); the bundle is not '
+                                              'attested.\n')
+                    self.assertIn('The source bundle has no build provenance attestation: '
+                                  'this private repository does not enable '
+                                  'RELEASE_ATTESTATIONS.', stdout)
+
+    def test_the_draft_is_attested_wherever_the_repository_is_public(self):
+        jobs = workflows()['release.yml']['jobs']
+        self.assertEqual(jobs['attest']['if'],
+                         "github.event_name == 'push' && (github.event.repository.private == "
+                         "false || vars.RELEASE_ATTESTATIONS == 'enabled')")
+        self.assertIn("needs.attest.result == 'success' || needs.attest.result == 'skipped'",
+                      jobs['draft']['if'])
+
+    def test_every_action_is_classified_by_where_it_sends_data(self):
+        for name, document in workflows().items():
+            for job_id, job in document['jobs'].items():
+                for step in job.get('steps', []):
+                    uses = step.get('uses')
+                    if not uses or uses.startswith('./'):
+                        continue
+                    action = uses.split('@', 1)[0]
+                    with self.subTest(workflow=name, job=job_id, action=action):
+                        self.assertIn(action, ACTION_DESTINATIONS)
+                        if ACTION_DESTINATIONS[action] == PUBLIC_ONLY:
+                            self.assertIn("needs.visibility.outputs.public == 'true'",
+                                          str(job.get('if', '')))
+
+    def test_no_step_sends_repository_content_outside_github(self):
+        seen = set()
+        for name, document in workflows().items():
+            for job_id, job in document['jobs'].items():
+                for step in job.get('steps', []):
+                    run = step.get('run')
+                    if not run:
+                        continue
+                    code = '\n'.join(line for line in run.splitlines()
+                                     if not line.strip().startswith('#'))
+                    key = (name, job_id, step.get('name'))
+                    with self.subTest(step=key):
+                        hosts = set(re.findall(r'https?://([A-Za-z0-9.-]+)', code))
+                        self.assertLessEqual(hosts, GITHUB_HOSTS)
+                        self.assertIsNone(UPLOAD_OPTIONS.search(code) if re.search(
+                            r'\b(?:curl|wget)\b', code) else None)
+                        if NETWORK_COMMANDS.search(code):
+                            self.assertIn(key, OUTBOUND_STEPS)
+                            seen.add(key)
+        # No stale entry: each listed step of a workflow that exists (the
+        # traffic collection is optional) still reaches the network.
+        present = set(workflows())
+        self.assertEqual({key for key in OUTBOUND_STEPS if key[0] in present} - seen, set())
+
+    def test_the_outbound_rule_rejects_an_upload_and_an_unknown_action(self):
+        upload = 'curl --silent -T report.json https://reports.example.net/upload'
+        self.assertTrue(NETWORK_COMMANDS.search(upload))
+        self.assertTrue(UPLOAD_OPTIONS.search(upload))
+        self.assertNotIn('reports.example.net', GITHUB_HOSTS)
+        for text in ('curl -d @report.json "$URL"', 'curl --data-binary @x "$URL"',
+                     'curl -F file=@x "$URL"', 'curl -X POST "$URL"', 'wget --post-file=x u'):
+            with self.subTest(text=text):
+                self.assertTrue(UPLOAD_OPTIONS.search(text))
+        for text in ('curl --silent --fail-with-body --output "$RAW/x.json" "$API"',
+                     'curl -sSfL -o actionlint.tar.gz "$url"'):
+            with self.subTest(text=text):
+                self.assertIsNone(UPLOAD_OPTIONS.search(text))
+        self.assertNotIn('example/upload-report', ACTION_DESTINATIONS)
 
 
 if __name__ == '__main__':

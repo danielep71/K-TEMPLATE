@@ -315,6 +315,20 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- A private repository reports each security control it cannot run as
+  `NOT AVAILABLE`, with its reason, in the job summary, never as a pass:
+  code scanning, OpenSSF Scorecard, the build provenance attestation and the
+  wiki links of the link check. `tools/release.py verify-published` reports
+  code scanning and Scorecard from the release commit's check runs, lists the
+  controls `NOT AVAILABLE` apart on its last line, and no longer lets the
+  release notes excuse a missing attestation on a repository GitHub does not
+  report as private. The new
+  [private repositories](docs/repo_governance/PRIVATE_REPOSITORIES.md) guide
+  holds the capability matrix with its sources, and
+  `tests/test_workflow_controls.py` fails on a gated job without its
+  `NOT AVAILABLE` line, an unclassified action, or a step that reaches a host
+  outside GitHub unlisted
+  ([#657](https://github.com/danielep71/K-TEMPLATE/issues/657)).
 - The [Actions usage](docs/repo_governance/CI_USAGE.md#-caches-and-artifact-retention)
   guide records why no workflow uses a dependency cache (a pip cache would
   save under a second of a Repository integrity run billed one minute either

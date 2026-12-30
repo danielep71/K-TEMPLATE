@@ -78,8 +78,19 @@ Subcommands, all read-only apart from the files that bundle writes:
     named like a package that is not one, such as an encrypted workbook,
     cannot be checked and fails;
   - gh attestation verify passes on the bundle, as built by the Release
-    workflow at TAG, unless the notes state that it is not attested;
+    workflow at TAG. Only a private repository may publish an unattested
+    bundle, and only when the notes say so: that is reported NOT AVAILABLE,
+    never as a pass. On a repository that is not private (or whose
+    visibility cannot be read) the notes cannot excuse the attestation, and
+    saying it is missing fails;
   - with --milestone, milestone N is closed and has no open issue.
+  It also reports, from the check runs of the commit, whether code scanning
+  (an "Analyze (LANGUAGE)" run) and OpenSSF Scorecard ("Scorecard analysis")
+  succeeded on it: PASS when they did; on a private repository, where they
+  need a paid product or do not run, NOT AVAILABLE when they did not run;
+  otherwise a NOTE with what was found. These reports never fail the
+  verification, and a control that did not run is never a pass. The last
+  line names every control NOT AVAILABLE.
   It only reads, through gh: the assets are read into memory, and the bundle
   is copied to a temporary file, removed afterwards, for gh attestation.
 
@@ -128,6 +139,13 @@ WORKFLOW = ".github/workflows/release.yml"
 SUMS = "SHA256SUMS"
 # The sentence the Release workflow adds to the notes of an unattested draft.
 UNATTESTED = "The source bundle has no build provenance attestation"
+# A security control that this repository cannot run: never a pass
+# (docs/repo_governance/PRIVATE_REPOSITORIES.md).
+NOT_AVAILABLE = "NOT AVAILABLE"
+# The check runs of the CodeQL analyses that upload to code scanning, with the
+# matrix expanded, and of the Scorecard analysis.
+ANALYZE = re.compile(r"Analyze \((?!\$\{\{)[^()]+\)")
+SCORECARD_CHECK = "Scorecard analysis"
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 # The tag message's declaration of the Excel evidence, which the evidence
 # subcommand prints; any other line that starts with its label is malformed.
@@ -143,7 +161,7 @@ OFFICE_SUFFIXES = (".xlsx", ".xlsm", ".xltx", ".xltm", ".xlam", ".docx", ".docm"
 # Runs gh with the arguments given and returns the completed process, with
 # stdout and stderr as bytes. Tests replace it with a fake.
 Runner = Callable[[Sequence[str]], "subprocess.CompletedProcess[bytes]"]
-Fact = tuple[str, str]  # PASS, FAIL or NOTE, and what was found
+Fact = tuple[str, str]  # PASS, FAIL, NOTE or NOT AVAILABLE, and what was found
 # check_excel_run.check, or a fake in the tests.
 Checker = Callable[..., "check_excel_run.Evidence"]
 
@@ -447,6 +465,64 @@ def integrity(repository: str, sha: str, runner: Runner = run_gh) -> list[str]:
     return []
 
 
+def check_runs(repository: str, sha: str, runner: Runner) -> list[dict[str, object]]:
+    """Every check run of sha, page by page."""
+    runs: list[dict[str, object]] = []
+    for page in range(1, 11):
+        payload = gh_json(runner, "api", f"repos/{repository}/commits/{sha}/check-runs"
+                                         f"?per_page=100&page={page}")
+        found = payload.get("check_runs") if isinstance(payload, dict) else None
+        listed = [run for run in found or [] if isinstance(run, dict)]
+        runs += listed
+        total = payload.get("total_count") if isinstance(payload, dict) else None
+        if not listed or not isinstance(total, int) or len(runs) >= total:
+            break
+    return runs
+
+
+def security_controls(repository: str, sha: str, private: bool,
+                      runner: Runner = run_gh) -> list[Fact]:
+    """Whether code scanning and Scorecard succeeded on sha. A control that
+    did not run is NOT AVAILABLE on a private repository and a NOTE elsewhere,
+    never a pass; neither fails the verification."""
+    try:
+        runs = check_runs(repository, sha, runner)
+    except ReleaseError as error:
+        return [("NOTE", f"code scanning and OpenSSF Scorecard are not reported: cannot read "
+                         f"the check runs of {sha[:12]}: {error}")]
+    conclusions: dict[str, set[str]] = {}
+    for run in runs:
+        name = run.get("name")
+        if isinstance(name, str) and (ANALYZE.fullmatch(name) or name == SCORECARD_CHECK):
+            conclusions.setdefault(name, set()).add(str(run.get("conclusion")))
+    facts: list[Fact] = []
+    analyses = sorted(name for name in conclusions if name != SCORECARD_CHECK)
+    controls = (("code scanning", analyses,
+                 "a private repository is analyzed only with GitHub Code Security and "
+                 "CODE_SCANNING set to enabled"),
+                ("OpenSSF Scorecard", [SCORECARD_CHECK] if SCORECARD_CHECK in conclusions else [],
+                 "Scorecard runs only on a public repository, because it publishes its results"))
+    for control, names, reason in controls:
+        failed = [f"{name}: {', '.join(sorted(conclusions[name]))}" for name in names
+                  if "success" not in conclusions[name]]
+        if names and not failed:
+            facts.append(("PASS", f"{control} succeeded on {sha}: {', '.join(names)}"))
+        elif failed:
+            facts.append(("NOTE", f"{control} did not succeed on {sha}: {'; '.join(failed)}; "
+                                  "review it before relying on the release"))
+        elif private:
+            facts.append((NOT_AVAILABLE, f"{control}: no analysis ran on {sha}; {reason}"))
+        else:
+            facts.append(("NOTE", f"{control}: no analysis of {sha} is among its check runs; "
+                                  "review it before relying on the release"))
+    return facts
+
+
+def not_available(facts: Sequence[Fact]) -> list[str]:
+    """The controls reported NOT AVAILABLE, by name."""
+    return [text.split(":", 1)[0] for status, text in facts if status == NOT_AVAILABLE]
+
+
 def notes(root: Path, tag: str) -> str:
     version = version_of(tag)
     commit = git(root, "rev-parse", f"{tag}^{{commit}}").strip()
@@ -565,7 +641,8 @@ def privacy_facts(name: str, content: bytes) -> list[Fact]:
 
 
 def published_assets(repository: str, tag: str, release: dict[str, object],
-                     extra: dict[str, str], runner: Runner) -> list[Fact]:
+                     extra: dict[str, str], runner: Runner,
+                     private: bool = False) -> list[Fact]:
     """The facts about the assets of the release, their digests and attestation."""
     bundle_name = f"{repository.rsplit('/', 1)[-1]}-{version_of(tag)}-source.tar.gz"
     expected = [bundle_name, SUMS, *extra]
@@ -608,10 +685,18 @@ def published_assets(repository: str, tag: str, release: dict[str, object],
         if name in contents:
             facts += privacy_facts(name, contents[name])
     if bundle_name in contents:
-        if UNATTESTED in str(release.get("body") or ""):
-            facts.append(("NOTE", f"{bundle_name} is not attested, as the release notes "
-                                  "state: record its absence as a deviation"))
+        stated = UNATTESTED in str(release.get("body") or "")
+        if stated and private:
+            facts.append((NOT_AVAILABLE, f"build provenance attestation: {bundle_name} is not "
+                                         "attested, as the release notes state; this private "
+                                         "repository does not enable RELEASE_ATTESTATIONS: "
+                                         "record its absence as a deviation"))
         else:
+            if stated:
+                facts.append(("FAIL", f"the release notes state that {bundle_name} is not "
+                                      f"attested, but GitHub does not report {repository} as "
+                                      "private, and only a private repository may publish an "
+                                      "unattested bundle"))
             facts.append(attestation(repository, tag, bundle_name, contents[bundle_name],
                                      runner))
     return facts
@@ -640,9 +725,13 @@ def verify_published(repository: str, tag: str, milestone: int | None = None,
     # GitHub resolves OWNER/NAME in any letter case, but the asset URLs, the
     # bundle name and the attestation's signer carry the canonical one.
     try:
-        canonical = mapping(gh_json(runner, "api", f"repos/{repository}")).get("full_name")
+        described = mapping(gh_json(runner, "api", f"repos/{repository}"))
     except ReleaseError as error:
         return [("FAIL", f"cannot read repository {repository}: {error}")]
+    canonical = described.get("full_name")
+    # Only an explicit private: true relaxes a check; anything else is held to
+    # what a public repository must show.
+    private = described.get("private") is True
     if not isinstance(canonical, str) or canonical.lower() != repository.lower():
         return [("FAIL", f"repository {repository} resolves to {canonical}")]
     repository = canonical
@@ -652,6 +741,7 @@ def verify_published(repository: str, tag: str, milestone: int | None = None,
         problems = integrity(repository, commit, runner)
         facts += [("FAIL", problem) for problem in problems] or [
             ("PASS", f"{REQUIRED_CHECK} succeeded on {commit}")]
+        facts += security_controls(repository, commit, private, runner)
     try:
         release = mapping(gh_json(runner, "release", "view", tag, "--repo", repository,
                                   "--json", "tagName,isDraft,publishedAt,body,assets,url"))
@@ -666,7 +756,7 @@ def verify_published(repository: str, tag: str, milestone: int | None = None,
             named = commit in str(release.get("body") or "")
             facts.append(("PASS", f"the release notes name the candidate {commit}") if named
                          else ("FAIL", f"the release notes do not name the candidate {commit}"))
-        facts += published_assets(repository, tag, release, extra or {}, runner)
+        facts += published_assets(repository, tag, release, extra or {}, runner, private)
     if milestone is not None:
         facts.append(published_milestone(repository, milestone, runner))
     return facts
@@ -736,7 +826,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         for status, text in facts:
             print(f"{status}: {text}")
         failed = any(status == "FAIL" for status, _ in facts)
-        print(f"release-verify-published: {'FAIL' if failed else 'PASS'} ({args.tag})")
+        missing = not_available(facts)
+        # The verdict covers the checks that ran; a control that did not run
+        # is named, never counted as passed.
+        unrun = f"; not available, so not passed: {', '.join(missing)}" if missing else ""
+        print(f"release-verify-published: {'FAIL' if failed else 'PASS'} ({args.tag}){unrun}")
         return 1 if failed else 0
     try:
         if args.command == "notes":
