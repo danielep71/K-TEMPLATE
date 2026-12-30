@@ -470,7 +470,8 @@ file is overwritten.
    git log -1 --format=%H --before=YYYY-MM-DD template/main
    ```
 
-2. On a task branch, list what changed and apply it. The diff takes every
+2. Start from a clean working tree: `git status --short` prints nothing.
+   On a task branch, list what changed and apply it. The diff takes every
    file, configuration such as `pyproject.toml` included, so that the tools
    and the settings they read change together. It leaves out only the files
    the project owns from the start, which the initializer rewrote or
@@ -534,9 +535,24 @@ file is overwritten.
    with how it was resolved, and add an entry to `CHANGELOG.md` that names
    `NEW`. Delete `.git/template.patch`.
 
-To undo an adoption before it is merged, delete the task branch. Once it is
-merged, revert its pull request: the repository goes back to its previous
-workflows.
+To undo an adoption:
+
+- **Before it is committed:** `git apply` has already changed the working
+  tree and the index, and switching branches keeps those changes. On the
+  task branch, discard them, then delete the branch. `git reset --hard` and
+  `git clean -fd` discard every uncommitted change and untracked file,
+  which is why step 2 starts from a clean tree:
+
+  ```sh
+  git reset --hard
+  git clean -fd
+  git switch main
+  git branch -D chore/adopt-template-changes
+  ```
+
+- **Committed, not merged:** switch back and delete the task branch.
+- **Merged:** revert its pull request; the repository goes back to its
+  previous workflows.
 
 ## 🔄 Maintain the baseline
 
