@@ -8,8 +8,12 @@ administrator access to the repository; every other step only reads. Each
 step names who runs it and how its result is checked:
 
 - **Me:** steps that need administrator access, or my decision.
+- **Write access:** manual runs of a workflow, which GitHub allows only with
+  write access to the repository
+  ([manual runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)).
 - **Read access:** steps that need only read access and an authenticated
-  GitHub CLI; anyone helping with the migration can run them.
+  GitHub CLI, such as reading a run's summary; anyone helping with the
+  migration can run them.
 
 ## ⚠️ What cannot be undone
 
@@ -117,8 +121,8 @@ It prints `private`. Record the date and time of the change.
 | Check | Who | What passes |
 | --- | --- | --- |
 | The next pull request | Read access | **Repository integrity** reports and passes; the pull request can merge |
-| Code scanning | Read access | A manual run of **CodeQL** from **Actions** ends with `NOT AVAILABLE: code scanning (…)` in its summary, and no analysis job runs |
-| Scorecard | Read access | A manual run of **Scorecard** on the default branch ends with `NOT AVAILABLE: OpenSSF Scorecard (…)` in its summary |
+| Code scanning | Write access starts it; read access reads it | A manual run of **CodeQL** from **Actions** ends with `NOT AVAILABLE: code scanning (…)` in its summary, and no analysis job runs |
+| Scorecard | Write access starts it; read access reads it | A manual run of **Scorecard** on the default branch ends with `NOT AVAILABLE: OpenSSF Scorecard (…)` in its summary |
 | Settings | Me | The settings check lists private vulnerability reporting, secret scanning and push protection as `not applied (public repositories only)`, not as drift, and exits 0 |
 | Nothing leaves GitHub | Read access | The run logs name no host outside GitHub beyond those [private repositories](PRIVATE_REPOSITORIES.md#-what-leaves-github) lists |
 | Usage after | Read access | 14 days after the change, the comparison below |
@@ -149,9 +153,9 @@ back:
    protection are enabled again
    ([repository setup](../setup/REPOSITORY_SETUP.md)). Its `--check` then
    passes.
-5. **Read access:** a manual run of **CodeQL** and of **Scorecard** analyzes
-   again, and no summary reports `NOT AVAILABLE`. **Repository integrity**
-   passes on the default branch.
+5. **Write access**, then **read access:** a manual run of **CodeQL** and of
+   **Scorecard** analyzes again, and no summary reports `NOT AVAILABLE`.
+   **Repository integrity** passes on the default branch.
 
 The public profile needs no code change: every gate reads the visibility
 when it runs.
