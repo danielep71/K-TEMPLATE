@@ -51,10 +51,12 @@ record.
 | 5. Public-only references | Maintainer | Every match is listed, with what happens to it (next paragraph) |
 | 6. Capabilities | Owner | `CODE_SCANNING` and `RELEASE_ATTESTATIONS` are left unset, unless the product is bought. The expected `NOT AVAILABLE` controls are listed |
 
-1. Repository integrity:
+1. Repository integrity. `--template false` says the repository is not the
+   template, so that the template-only check runs too; without it that check
+   is skipped and the result is `INCOMPLETE`, not `PASS`:
 
    ```sh
-   python tools/check_repository.py
+   python tools/check_repository.py --template false
    ```
 
 2. Settings baseline, with the owner's token, writing a dated record:
