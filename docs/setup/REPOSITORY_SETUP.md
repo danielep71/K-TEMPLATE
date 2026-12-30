@@ -470,17 +470,20 @@ file is overwritten.
    git log -1 --format=%H --before=YYYY-MM-DD template/main
    ```
 
-2. On a task branch, list what changed and apply it. The paths leave out the
-   files the project owns from the start (`README.md`, `CHANGELOG.md`, which
-   the initializer rewrote) and the initializer, which removed itself. Add
-   `':!PATH'` for every other file the repository deleted, such as the files
-   an option of the initializer removed: `git apply` refuses a patch to a
-   file that is not there, and then changes nothing.
+2. On a task branch, list what changed and apply it. The diff takes every
+   file, configuration such as `pyproject.toml` included, so that the tools
+   and the settings they read change together. It leaves out only the files
+   the project owns from the start, which the initializer rewrote or
+   deleted (`README.md`, `CHANGELOG.md`, `VERSION`), and the initializer,
+   which removed itself. Add `':!PATH'` for every other file the repository
+   deleted, such as the files an option of the initializer removed:
+   `git apply` refuses a patch to a file that is not there, and then
+   changes nothing.
 
    ```sh
    git switch -c chore/adopt-template-changes
-   git diff --stat BASE NEW -- .github tools tests docs SECURITY.md CONTRIBUTING.md RELEASING.md
-   git diff --binary --output=.git/template.patch BASE NEW -- .github tools tests docs SECURITY.md CONTRIBUTING.md RELEASING.md ':!tools/initialize_repository.py' ':!tests/test_initialize_repository.py'
+   git diff --stat BASE NEW -- . ':!README.md' ':!CHANGELOG.md' ':!VERSION' ':!tools/initialize_repository.py' ':!tests/test_initialize_repository.py'
+   git diff --binary --output=.git/template.patch BASE NEW -- . ':!README.md' ':!CHANGELOG.md' ':!VERSION' ':!tools/initialize_repository.py' ':!tests/test_initialize_repository.py'
    git apply --3way .git/template.patch
    ```
 
