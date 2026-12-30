@@ -62,6 +62,9 @@ SKUS = ("linux", "linux_slim", "linux_arm", "windows", "macos", "self_hosted", "
 # The runner classes of docs/repo_governance/RUNNERS.md, and "unknown".
 CLASSES = ("A", "B", "C", "D", "unknown")
 SELF_HOSTED_CLASSES = ("B", "C")
+# The events of a run that a pull request starts; their distinct head branches
+# count the pull requests of a window, the activity a comparison divides by.
+PULL_REQUEST_EVENTS = frozenset({"pull_request", "pull_request_target"})
 # Name parts that differ between artifacts of one family: run IDs, attempts and SHAs.
 VARIABLE_PART = re.compile(r"^(?:\d+|[0-9a-f]{7,40})$")
 
@@ -443,6 +446,12 @@ def artifact_rows(artifacts: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]
     return rows
 
 
+def pull_requests(runs: Sequence[Mapping[str, Any]]) -> int:
+    """The pull requests that started a run: distinct head branches of their events."""
+    return len({run.get("head_branch") for run in runs
+                if run.get("event") in PULL_REQUEST_EVENTS and run.get("head_branch")})
+
+
 def report(data: Mapping[str, Any], prices: Mapping[str, Any]) -> dict[str, Any]:
     if data.get("schema_version") != SCHEMA_VERSION:
         raise ValueError(f"unsupported export schema {data.get('schema_version')!r}")
@@ -467,6 +476,7 @@ def report(data: Mapping[str, Any], prices: Mapping[str, Any]) -> dict[str, Any]
         "since": data["since"],
         "until": data["until"],
         "days": (until - since).days + 1,
+        "activity": {"pull_requests": pull_requests(data["runs"])},
         "prices": {name: prices[name] for name in ("source", "retrieved", "currency")},
         "totals": tally_row("total", overall, total, prices),
         "classes": class_rows(data["runs"], prices),
@@ -475,26 +485,74 @@ def report(data: Mapping[str, Any], prices: Mapping[str, Any]) -> dict[str, Any]
     }
 
 
+def activity(result: Mapping[str, Any]) -> int | None:
+    """The pull requests of a report, or None for a report made before they were counted."""
+    count = (result.get("activity") or {}).get("pull_requests")
+    return count if isinstance(count, int) else None
+
+
+def per(value: float, count: int | None, digits: int = 3) -> float | None:
+    return round(value / count, digits) if count else None
+
+
+def change(before: float | None, after: float | None) -> float | None:
+    """The relative change from before to after, or None when before is zero or unknown."""
+    if before is None or after is None or not before:
+        return None
+    return round(after / before - 1, 4)
+
+
+def compare_row(key: str, a: Mapping[str, Any], b: Mapping[str, Any],
+                before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    prs_before, prs_after = activity(before), activity(after)
+    billed_before, billed_after = a.get("billed_minutes", 0), b.get("billed_minutes", 0)
+    cost_before, cost_after = a.get("list_cost", 0.0), b.get("list_cost", 0.0)
+    row = {
+        "workflow": key,
+        "billed_before": billed_before,
+        "billed_after": billed_after,
+        "per_day_before": round(billed_before / before["days"], 2),
+        "per_day_after": round(billed_after / after["days"], 2),
+        "per_pr_before": per(billed_before, prs_before),
+        "per_pr_after": per(billed_after, prs_after),
+        "cost_before": cost_before,
+        "cost_after": cost_after,
+        "cost_per_day_before": round(cost_before / before["days"], 6),
+        "cost_per_day_after": round(cost_after / after["days"], 6),
+        "cost_per_pr_before": per(cost_before, prs_before, 6),
+        "cost_per_pr_after": per(cost_after, prs_after, 6),
+        "runs_before": a.get("runs", 0),
+        "runs_after": b.get("runs", 0),
+        "cancelled_before": a.get("cancelled_billed_minutes", 0),
+        "cancelled_after": b.get("cancelled_billed_minutes", 0),
+    }
+    row["cost_per_day_change"] = change(row["cost_per_day_before"], row["cost_per_day_after"])
+    row["cost_per_pr_change"] = change(row["cost_per_pr_before"], row["cost_per_pr_after"])
+    row["cancelled_per_day_change"] = change(row["cancelled_before"] / before["days"],
+                                             row["cancelled_after"] / after["days"])
+    return row
+
+
+def window(result: Mapping[str, Any]) -> dict[str, Any]:
+    """The window and activity of a report, as the comparison names them."""
+    return {"since": result["since"], "until": result["until"], "days": result["days"],
+            "pull_requests": activity(result)}
+
+
 def compare(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Per-workflow change between two reports, absolute and per day."""
+    """The change between two reports: the total first, then each workflow.
+
+    Each figure is given as it is, per day, and per pull request of its window
+    (activity()), so that windows of different length and activity can be
+    compared. A report made before pull requests were counted has no figure
+    per pull request; make it again from its export with --input.
+    """
     old = {row["workflow"]: row for row in before["workflows"]}
     new = {row["workflow"]: row for row in after["workflows"]}
-    rows = []
-    for key in sorted(set(old) | set(new)):
-        a, b = old.get(key, {}), new.get(key, {})
-        rows.append({
-            "workflow": key,
-            "billed_before": a.get("billed_minutes", 0),
-            "billed_after": b.get("billed_minutes", 0),
-            "per_day_before": round(a.get("billed_minutes", 0) / before["days"], 2),
-            "per_day_after": round(b.get("billed_minutes", 0) / after["days"], 2),
-            "runs_before": a.get("runs", 0),
-            "runs_after": b.get("runs", 0),
-            "cancelled_before": a.get("cancelled_billed_minutes", 0),
-            "cancelled_after": b.get("cancelled_billed_minutes", 0),
-        })
+    rows = [compare_row(key, old.get(key, {}), new.get(key, {}), before, after)
+            for key in sorted(set(old) | set(new))]
     rows.sort(key=lambda row: (-row["per_day_before"], row["workflow"]))
-    return rows
+    return [compare_row("total", before["totals"], after["totals"], before, after), *rows]
 
 
 # ---------------------------------------------------------------------------
@@ -563,15 +621,57 @@ def markdown(result: Mapping[str, Any], comparison: Sequence[Mapping[str, Any]] 
         lines.append(f"| `{item['family']}` | {item['artifacts']} | {item['live_bytes']} "
                      f"| {item['expired']} | {days} |")
     if comparison is not None:
-        lines += ["", "## Change", "",
-                  "| Workflow | Billed before | Billed after | Per day before | Per day after "
-                  "| Runs before | Runs after | Cancelled before | Cancelled after |",
-                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
-        lines += [f"| `{row['workflow']}` | {row['billed_before']} | {row['billed_after']} "
-                  f"| {row['per_day_before']} | {row['per_day_after']} | {row['runs_before']} "
-                  f"| {row['runs_after']} | {row['cancelled_before']} "
-                  f"| {row['cancelled_after']} |" for row in comparison]
+        lines += change_lines(result, comparison)
     return "\n".join(lines) + "\n"
+
+
+def counted(pull_requests: int | None) -> str:
+    if pull_requests is None:
+        return "pull requests not counted"
+    return f"{pull_requests} pull request{'' if pull_requests == 1 else 's'}"
+
+
+def shown(value: float | None, digits: int = 2) -> str:
+    return "—" if value is None else f"{value:.{digits}f}"
+
+
+def shown_change(value: float | None) -> str:
+    return "—" if value is None else f"{100 * value:+.1f}%"
+
+
+def change_lines(result: Mapping[str, Any],
+                 comparison: Sequence[Mapping[str, Any]]) -> list[str]:
+    before = result.get("compared_with") or {}
+    prs_before, prs_after = before.get("pull_requests"), activity(result)
+    lines = ["", "## Change", ""]
+    if before:
+        lines += [f"Before: {before['since']} to {before['until']} ({before['days']} days, "
+                  f"{counted(prs_before)}). After: {result['since']} to {result['until']} "
+                  f"({result['days']} days, {counted(prs_after)}).", ""]
+    lines += ["Normalised for activity: each figure per day and per pull request, a pull "
+              "request being a distinct head branch of the `pull_request` and "
+              "`pull_request_target` runs of its window. Per pull request suits the workflows "
+              "that pull requests start; scheduled and issue workflows compare per day. A "
+              "report made before pull requests were counted shows — per pull request: make "
+              "it again from its export with `--input`.", "",
+              "| Workflow | Billed before | Billed after | Per day before | Per day after "
+              "| Per PR before | Per PR after | Cost per day before | Cost per day after "
+              "| Cost per day change | Cost per PR change | Runs before | Runs after "
+              "| Cancelled before | Cancelled after | Cancelled per day change |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: "
+              "| ---: | ---: | ---: | ---: | ---: |"]
+    for row in comparison:
+        name = "**Total**" if row["workflow"] == "total" else f"`{row['workflow']}`"
+        lines.append(
+            f"| {name} | {row['billed_before']} | {row['billed_after']} "
+            f"| {row['per_day_before']} | {row['per_day_after']} "
+            f"| {shown(row['per_pr_before'])} | {shown(row['per_pr_after'])} "
+            f"| {row['cost_per_day_before']:.4f} | {row['cost_per_day_after']:.4f} "
+            f"| {shown_change(row['cost_per_day_change'])} "
+            f"| {shown_change(row['cost_per_pr_change'])} | {row['runs_before']} "
+            f"| {row['runs_after']} | {row['cancelled_before']} | {row['cancelled_after']} "
+            f"| {shown_change(row['cancelled_per_day_change'])} |")
+    return lines
 
 
 def class_lines(result: Mapping[str, Any]) -> list[str]:
@@ -696,7 +796,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = report(load_data(args), prices)
         comparison = None
         if args.compare:
-            comparison = compare(json.loads(args.compare.read_text(encoding="utf-8")), result)
+            earlier = json.loads(args.compare.read_text(encoding="utf-8"))
+            comparison = compare(earlier, result)
+            result["compared_with"] = window(earlier)
         text = write_outputs(result, comparison, args.output_dir)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
