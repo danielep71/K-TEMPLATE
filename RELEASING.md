@@ -483,6 +483,8 @@ pandoc docs/user-manual/X.Y.Z/MANUAL.md --resource-path docs/user-manual/X.Y.Z \
 
 Before attaching it, check that it opens and names version `X.Y.Z`.
 
+<a id="evidence-record"></a>
+
 ## 🗂️ Evidence record
 
 Keep with the release, in its certification issue and the release notes:

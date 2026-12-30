@@ -124,6 +124,20 @@ def concurrency_problems(family, concurrency):
     return problems
 
 
+# The retention of every artifact a workflow uploads, by the prefix of its
+# name; CI_USAGE.md#-caches-and-artifact-retention says where its evidence is
+# kept. A shorter retention needs that note first.
+ARTIFACT_RETENTION = {
+    ('codeql.yml', 'codeql-pr-'): 30,
+    ('issue-triage.yml', 'issue-triage-'): 30,
+    ('labels-drift.yml', 'label-drift-'): 30,
+    ('release.yml', 'release-dist-'): 30,
+    ('repository-integrity.yml', 'integrity-'): 30,
+    ('scorecard.yml', 'scorecard-'): 30,
+}
+CI_USAGE_GUIDE = 'docs/repo_governance/CI_USAGE.md'
+
+
 PINNED = re.compile(r'^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$')
 DOCKER_PINNED = re.compile(r'^docker://[^@\s]+@sha256:[0-9a-f]{64}$')
 # The version a pin stands for, after it on the same line: "# v4.39.1".
@@ -984,6 +998,46 @@ class WorkflowControlTests(unittest.TestCase):
         self.assertEqual(upload['with']['if-no-files-found'], 'error')
         self.assertLessEqual(int(upload['with']['retention-days']), 30)
         self.assertIn('${{ github.sha }}', upload['with']['name'])
+
+    def test_every_artifact_keeps_its_documented_retention(self):
+        present = set(workflows())
+        uploads = {}
+        for name, document in workflows().items():
+            for job in document['jobs'].values():
+                for step in job.get('steps', []):
+                    if str(step.get('uses', '')).startswith('actions/upload-artifact@'):
+                        prefix = step['with']['name'].split('${{')[0]
+                        uploads[(name, prefix)] = step['with'].get('retention-days')
+        expected = {key: days for key, days in ARTIFACT_RETENTION.items() if key[0] in present}
+        # Every upload sets its retention explicitly, as listed.
+        self.assertEqual(uploads, expected)
+        guide = (ROOT / CI_USAGE_GUIDE).read_text(encoding='utf-8')
+        section = guide.split('## 📦 Caches and artifact retention', 1)[1].split('\n## ', 1)[0]
+        for _, prefix in ARTIFACT_RETENTION:
+            with self.subTest(artifact=prefix):
+                self.assertIn(f'| `{prefix}*` |', section)
+        self.assertEqual(set(ARTIFACT_RETENTION.values()), {30})
+        self.assertIn('Every artifact is kept 30 days.', section)
+
+    def test_no_setup_step_turns_on_a_dependency_cache(self):
+        # The measured saving is under a second
+        # (docs/repo_governance/CI_USAGE.md#-caches-and-artifact-retention).
+        setups = 0
+        for name, document in workflows().items():
+            for job_id, job in document['jobs'].items():
+                for step in job.get('steps', []):
+                    uses = str(step.get('uses', ''))
+                    settings = step.get('with') or {}
+                    with self.subTest(workflow=name, job=job_id, step=step.get('name')):
+                        if uses.startswith('actions/setup-python@'):
+                            setups += 1
+                            self.assertNotIn('cache', settings)
+                        elif uses.startswith('actions/setup-node@'):
+                            setups += 1
+                            self.assertIs(settings.get('package-manager-cache'), False)
+                            self.assertNotIn('cache', settings)
+                        self.assertFalse(uses.startswith('actions/cache'), uses)
+        self.assertGreater(setups, 0)
 
     def test_every_pip_install_is_hash_locked(self):
         installs = 0

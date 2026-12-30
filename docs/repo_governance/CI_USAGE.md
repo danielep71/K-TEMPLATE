@@ -248,6 +248,43 @@ Each workflow belongs to one family, and each family has one rule for its
 every workflow; the test fails when a workflow has no family or breaks its
 family's rule.
 
+## 📦 Caches and artifact retention
+
+No workflow uses a dependency cache. The installation steps of Repository
+integrity, measured on 20 successful runs in December 2026, take a median of:
+
+| Step | Median | Of which a cache could save |
+| --- | ---: | --- |
+| Install pinned configuration parser (pip) | 3.5 s | 0.1 s: the download of one wheel |
+| Install hash-locked Python quality tools (pip) | 3.0 s | 0.6 s: the downloads; installing takes 1.4 s, which no cache shortens |
+| Set up Node.js | 4.0 s | Nothing: the exact pinned version is downloaded from the toolcache's releases, and the label scripts have no dependencies to cache |
+| Install checksum-verified actionlint | under 1 s | Nothing measurable |
+
+A cache restore and save costs about as much as it would save, and the job,
+a median of 49 seconds, is billed one minute either way. A cache is adopted
+only when it saves measurable time; it must then be keyed on the exact hash
+of the lock file, and every pip install keeps `--require-hashes`, so a cache
+can never change what is installed.
+
+Every artifact is kept 30 days. Together they held 6.5 MB when the
+[#652](https://github.com/danielep71/K-TEMPLATE/issues/652) baseline was
+read, so storage is not a cost here; none is shortened, because each is the
+only copy of its run's detail. Where the evidence outlives the artifact:
+
+| Artifact | Holds | Where the evidence is kept |
+| --- | --- | --- |
+| `integrity-*` | Each check's log, `report.json` and the job summary | The check run's result stays on its commit. For a release, the evidence record copies the run link and the decisive lines ([RELEASING.md](../../RELEASING.md#evidence-record)) |
+| `codeql-pr-*` | The SARIF of a pull request's analysis | The default branch's results in code scanning. A pull request's analysis can be run again on its merge commit |
+| `scorecard-*` | The Scorecard SARIF | Code scanning and the public Scorecard service |
+| `release-dist-*` | The source bundle and `SHA256SUMS` of a release run | The assets of the published release, with their attestation |
+| `issue-triage-*` | The audit report of the open issues | The run summary; a manual run repeats the audit on the live issues |
+| `label-drift-*` | The drift report of the live labels | The run summary; a manual run repeats the comparison |
+
+`ARTIFACT_RETENTION` in `tests/test_workflow_controls.py` lists the same
+retention for each artifact, and the test fails when an artifact is added or
+its retention changes without this table, or when a setup step turns on a
+dependency cache.
+
 ## 🔒 Private repositories
 
 The report and the portfolio simulation read the repositories' own API and
