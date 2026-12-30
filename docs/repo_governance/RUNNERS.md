@@ -5,9 +5,10 @@ created from the template needs no machine of its own. This guide is the
 architecture for moving selected work to self-hosted runners later: the
 classes of runner, the execution profiles that choose between them, the jobs
 that may never move, the place of every job today, and the security rules
-every self-hosted job must meet. The security rules are tested; the routing
-mechanism and the availability rules are separate changes, and until they
-exist the only profile is `GITHUB_HOSTED`.
+every self-hosted job must meet, the routing that applies a profile, what
+happens when a runner is unavailable, and the rules for Excel work. The
+[deployment guide](../setup/SELF_HOSTED_RUNNERS.md) explains how to build
+and maintain the runners themselves on a Windows computer.
 
 ## 🧱 Runner classes
 

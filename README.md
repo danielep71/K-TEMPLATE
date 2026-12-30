@@ -252,6 +252,7 @@ The full layout and its rules are in
 | [`docs/VBA_HOUSE_STYLE.md`](docs/VBA_HOUSE_STYLE.md) | VBA naming, contracts, errors, cleanup and static checks |
 | [`docs/repo_governance/`](docs/repo_governance/README.md) | Settings, issue labels, pull requests, traffic, distribution |
 | [`docs/setup/REPOSITORY_SETUP.md`](docs/setup/REPOSITORY_SETUP.md) | Setting up a new repository and what to keep, adapt or remove |
+| [`docs/setup/SELF_HOSTED_RUNNERS.md`](docs/setup/SELF_HOSTED_RUNNERS.md) | Building, maintaining and recovering self-hosted runners on a Windows computer |
 | [`RELEASING.md`](RELEASING.md) | How a version is prepared, certified and published, and the current status |
 | [`docs/release/`](docs/release/CLOSEOUT.md) | The milestone [closeout](docs/release/CLOSEOUT.md) and the [release certification](docs/release/RELEASE_CERTIFICATION.md) records, and the [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) done before each release |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Workflow, checks, rules of evidence and pull requests |
