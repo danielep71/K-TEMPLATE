@@ -242,6 +242,30 @@ class CommandLineTests(unittest.TestCase):
                 self.assertLessEqual(result["github_cost_before_included"], 0.06)
             self.assertEqual((out / "portfolio.md").read_text(encoding="utf-8"), text)
 
+    def test_unfinished_runs_mark_the_report_provisional(self) -> None:
+        running = dict(job(None, runner=None), status="in_progress", conclusion=None)
+        with tempfile.TemporaryDirectory() as tmp:
+            only = Path(tmp) / "only.json"
+            only.write_text(json.dumps(export("o/a", dict(run(1, wf("ci.yml"), running),
+                                                          status="in_progress"))),
+                            encoding="utf-8")
+            done = Path(tmp) / "done.json"
+            done.write_text(json.dumps(export("o/b", run(2, wf("ci.yml"), job(60)))),
+                            encoding="utf-8")
+            out = Path(tmp) / "out"
+            code, text, _ = self.run_main(str(only), str(done), "--output-dir", str(out))
+            self.assertEqual(code, 0)
+            self.assertIn("**Provisional**", text)
+            self.assertIn("`o/a` (1 runs, 1 unfinished jobs)", text)
+            self.assertNotIn("`o/b` (", text)
+            report = json.loads((out / "portfolio.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["provisional"], [
+                {"repository": "o/a", "unfinished_runs": 1, "unfinished_jobs": 1}])
+            code, text, _ = self.run_main(str(done), "--output-dir", str(out))
+            self.assertNotIn("Provisional", text)
+            report = json.loads((out / "portfolio.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["provisional"], [])
+
     def test_unreadable_repositories_are_listed_and_the_rest_reported(self) -> None:
         def collect(get: Any, repository: str, *args: Any) -> dict[str, Any]:
             if repository == "o/hidden":

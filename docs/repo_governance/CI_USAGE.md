@@ -143,6 +143,11 @@ How the figures are built:
   were private, is always shown too.
 - **Not included**: artifact storage and the Actions cache, which the plan
   bills separately.
+- **Provisional**: a window that ends today can hold runs that have not
+  finished. Their unfinished jobs have no known time and are left out of
+  every figure; the report names each repository affected, with the number
+  of unfinished runs and jobs, and is marked **Provisional**. Read the window
+  again once they have ended.
 
 ### Scenario files
 

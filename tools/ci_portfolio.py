@@ -70,6 +70,20 @@ def job_records(data: Mapping[str, Any]) -> list[dict[str, Any]]:
     return records
 
 
+def unfinished(data: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The runs and jobs of an export that had not finished when it was read, or
+    None. Their jobs have no known time, so the figures leave them out."""
+    runs = jobs = 0
+    for run in data["runs"]:
+        open_jobs = sum(ci_usage.job_state(job) == "unfinished" for job in run.get("jobs") or [])
+        if run.get("status") != "completed" or open_jobs:
+            runs += 1
+            jobs += open_jobs
+    if not runs:
+        return None
+    return {"repository": data["repository"], "unfinished_runs": runs, "unfinished_jobs": jobs}
+
+
 def window_days(data: Mapping[str, Any]) -> int:
     since, until = dt.date.fromisoformat(data["since"]), dt.date.fromisoformat(data["until"])
     if until < since:
@@ -330,6 +344,12 @@ def markdown(report: Mapping[str, Any]) -> str:
         "# Actions cost of the portfolio", "",
         f"- Repositories covered: {', '.join(f'`{name}`' for name in report['covered'])}",
     ]
+    if report["provisional"]:
+        lines.append("- **Provisional**: runs had not finished when they were read in " + "; ".join(
+            f"`{item['repository']}` ({item['unfinished_runs']} runs, {item['unfinished_jobs']} "
+            "unfinished jobs)" for item in report["provisional"])
+            + ". Their unfinished jobs are left out of every figure; read the window again "
+            "once they end.")
     if report["unreadable"]:
         lines.append("- Not readable: " + "; ".join(
             f"`{item['repository']}` ({item['error']})" for item in report["unreadable"]))
@@ -397,6 +417,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         | {"included": prices.get("included") or {}},
         "covered": [data["repository"] for data in datas],
         "unreadable": unreadable,
+        "provisional": [item for item in map(unfinished, datas) if item],
         "scenarios": [simulate(scenario, datas, prices) for scenario in scenarios],
     }
     if args.local_costs:
