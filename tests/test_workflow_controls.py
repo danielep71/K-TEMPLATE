@@ -85,14 +85,13 @@ FIXED_PLACEMENTS = {
     ('release.yml', 'draft'),
 }
 # The concurrency rule of each workflow, by family
-# (docs/repo_governance/CI_USAGE.md#-concurrency). CodeQL is outside it until
-# #658 settles its triggers; every other workflow belongs to one family.
+# (docs/repo_governance/CI_USAGE.md#-concurrency). Every workflow belongs to one family.
 CONCURRENCY_FAMILIES = {
     # A newer run of the same pull request cancels the one it supersedes.
     'pull-request': {'closing-keywords.yml'},
     # A pull request's runs as above; every push or manual run has a group of
     # its own and is never cancelled nor queued: it is the evidence of its commit.
-    'pull-request-and-evidence': {'minimum-python.yml', 'repository-integrity.yml'},
+    'pull-request-and-evidence': {'codeql.yml', 'minimum-python.yml', 'repository-integrity.yml'},
     # A run that writes, or is release evidence, is never cancelled; a newer
     # run waits.
     'writer': {'issue-triage.yml', 'labels-sync.yml', 'pr-milestones.yml', 'release.yml',
@@ -101,7 +100,6 @@ CONCURRENCY_FAMILIES = {
     # cancels the one it supersedes.
     'report': {'labels-drift.yml', 'link-check.yml', 'scorecard.yml', 'settings-drift.yml'},
 }
-CONCURRENCY_DEFERRED = {'codeql.yml': '#658'}
 PULL_REQUEST_ONLY = "${{ github.event_name == 'pull_request' }}"
 
 
@@ -483,7 +481,7 @@ class WorkflowControlTests(unittest.TestCase):
         families = [name for names in CONCURRENCY_FAMILIES.values() for name in names]
         self.assertEqual(len(families), len(set(families)), 'a workflow is in two families')
         # A new workflow needs a family; a deleted optional one is tolerated.
-        self.assertEqual(present - set(families) - set(CONCURRENCY_DEFERRED), set())
+        self.assertEqual(present - set(families), set())
         for family, names in CONCURRENCY_FAMILIES.items():
             for name in sorted(names & present):
                 with self.subTest(workflow=name, family=family):
@@ -852,17 +850,22 @@ class WorkflowControlTests(unittest.TestCase):
                         ['actions/checkout', 'github/codeql-action/init',
                          'github/codeql-action/analyze']),
             'analyze-pr': ("needs.availability.outputs.enabled == 'true' && "
-                           "github.event_name == 'pull_request'",
+                           "github.event_name == 'pull_request' && "
+                           "needs.availability.outputs.languages != '[]'",
                            ['actions/checkout', 'github/codeql-action/init',
                             'github/codeql-action/analyze', 'actions/upload-artifact']),
         }
+        # Pushes, the schedule and manual runs analyze every language; a pull
+        # request analyzes the languages the chooser lists.
+        self.assertEqual(sorted(jobs['analyze']['strategy']['matrix']['language']),
+                         ['actions', 'javascript-typescript', 'python'])
+        self.assertEqual(jobs['analyze-pr']['strategy']['matrix']['language'],
+                         '${{ fromJSON(needs.availability.outputs.languages) }}')
         for job_id, (condition, sequence) in expected.items():
             with self.subTest(job=job_id):
                 job = jobs[job_id]
                 self.assertEqual(job['needs'], 'availability')
                 self.assertEqual(job['if'], condition)
-                self.assertEqual(sorted(job['strategy']['matrix']['language']),
-                                 ['actions', 'javascript-typescript', 'python'])
                 steps = [step for step in job['steps'] if 'uses' in step]
                 self.assertEqual([step['uses'].split('@')[0] for step in steps], sequence)
                 self.assertEqual(steps[1]['with']['queries'], 'security-extended')
@@ -874,6 +877,60 @@ class WorkflowControlTests(unittest.TestCase):
         artifact = jobs['analyze-pr']['steps'][3]['with']
         self.assertEqual(artifact['path'], pr_analyze['output'])
         self.assertEqual(artifact['if-no-files-found'], 'error')
+
+    def test_code_scanning_chooses_pull_request_languages_from_the_base_commit(self):
+        job = workflows()['codeql.yml']['jobs']['availability']
+        self.assertEqual(job['permissions'], {'contents': 'read', 'pull-requests': 'read'})
+        self.assertEqual(job['outputs']['languages'], '${{ steps.languages.outputs.languages }}')
+        steps = {step.get('name'): step for step in job['steps']}
+        checkout = steps['Check out the language chooser of the base commit']
+        # The base commit's chooser: a pull request cannot change its own choice.
+        self.assertEqual(checkout['with']['ref'], '${{ github.event.pull_request.base.sha }}')
+        self.assertIs(checkout['with']['persist-credentials'], False)
+        self.assertEqual(checkout['with']['sparse-checkout'], 'tools/codeql_languages.py')
+        self.assertEqual(checkout['if'],
+                         "steps.check.outputs.enabled == 'true' && "
+                         "github.event_name == 'pull_request'")
+        choose = steps['Choose the languages']
+        self.assertEqual(choose['if'], "steps.check.outputs.enabled == 'true'")
+        self.assertNotIn('${{', choose['run'])
+        self.assertIn('--summary "$GITHUB_STEP_SUMMARY"', choose['run'])
+
+    @unittest.skipUnless(shutil.which('bash') and shutil.which('jq'), 'needs bash and jq')
+    def test_code_scanning_analyzes_every_language_unless_the_chooser_is_certain(self):
+        run = next(step for step in workflows()['codeql.yml']['jobs']['availability']['steps']
+                   if step.get('name') == 'Choose the languages')['run']
+        every = ['actions', 'javascript-typescript', 'python']
+
+        def chosen(event, stdout='', status=0):
+            """The languages output of the step, with python3 replaced by a stub."""
+            with tempfile.TemporaryDirectory() as folder:
+                stub = Path(folder, 'python3')
+                stub.write_text(f"#!/bin/sh\nprintf '%s' '{stdout}'\nexit {status}\n",
+                                encoding='utf-8')
+                stub.chmod(0o755)
+                output = Path(folder, 'output')
+                environment = {**os.environ, 'PATH': f"{folder}{os.pathsep}{os.environ['PATH']}",
+                               'EVENT_NAME': event, 'GITHUB_OUTPUT': str(output),
+                               'GITHUB_EVENT_PATH': 'event.json', 'GITHUB_REPOSITORY': 'o/n',
+                               'GITHUB_STEP_SUMMARY': str(Path(folder, 'summary'))}
+                subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', run], env=environment,
+                               check=True, capture_output=True, text=True)
+                line, = output.read_text(encoding='utf-8').splitlines()
+                return json.loads(line.removeprefix('languages='))
+        self.assertEqual(chosen('push'), every)
+        self.assertEqual(chosen('schedule', stdout='["python"]'), every)
+        self.assertEqual(chosen('pull_request', stdout='["python"]'), ['python'])
+        self.assertEqual(chosen('pull_request', stdout='["actions", "python"]'),
+                         ['actions', 'python'])
+        self.assertEqual(chosen('pull_request', stdout='[]'), [])
+        # A chooser that fails or is missing, or prints anything but a list of
+        # known languages, analyzes every language.
+        self.assertEqual(chosen('pull_request', stdout='["python"]', status=1), every)
+        self.assertEqual(chosen('pull_request', status=2), every)
+        for stdout in ('', 'python', '["python", "rust"]', '{"python": 1}', '[1]'):
+            with self.subTest(stdout=stdout):
+                self.assertEqual(chosen('pull_request', stdout=stdout), every)
 
     def test_integrity_verifies_the_candidate_before_any_check(self):
         name, job_id = REQUIRED_JOB

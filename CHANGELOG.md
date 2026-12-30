@@ -315,6 +315,17 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- **CodeQL** analyzes a pull request only for the languages whose files it
+  changes, as the new `tools/codeql_languages.py` decides from the base
+  commit, and lists every language, analyzed or not affected, in the job
+  summary. Every language is analyzed when the choice is not certain: a file
+  of an unknown type, a rename between languages, a change to the workflow,
+  to a CodeQL configuration or to the chooser, or a list of changed files that
+  cannot be read in full. Pushes to the default branch, the weekly run and
+  manual runs still analyze every language, and a push run is no longer
+  cancelled by the next push. On the pull requests merged in the 90 days
+  before, the choice would have run 37% fewer language jobs
+  ([#658](https://github.com/danielep71/K-TEMPLATE/issues/658)).
 - **OpenSSF Scorecard** starts on a push to the default branch only, instead
   of on every push: 606 of its 663 push runs in 90 days were on other
   branches, where every job skipped. Its push filter names the branch, and the

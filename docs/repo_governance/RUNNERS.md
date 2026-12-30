@@ -80,7 +80,7 @@ from the workflow.
 | Workflow | Job | Runner today | Class | May move to | Reason |
 | --- | --- | --- | --- | --- | --- |
 | `closing-keywords.yml` | `check` | `ubuntu-slim` | A | — | Reads pull-request metadata in seconds; class A is already the cheapest place. |
-| `codeql.yml` | `availability` | `ubuntu-slim` | A | — | Decides in seconds whether the analysis can run. |
+| `codeql.yml` | `availability` | `ubuntu-slim` | A | — | Decides in seconds whether the analysis can run and, on a pull request, which languages it changes. |
 | `codeql.yml` | `analyze` | `ubuntu-24.04` | D | — | Fixed placement: security analysis with a write permission. |
 | `codeql.yml` | `analyze-pr` | `ubuntu-24.04` | D | — | Fixed placement: runs the code of pull requests. |
 | `issue-triage.yml` | `audit` | `ubuntu-slim` | A | — | Reads issues in seconds; runs on issue events, which anyone with access can start. |

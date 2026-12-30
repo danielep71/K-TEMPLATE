@@ -5,7 +5,17 @@ name: CodeQL
 # pushes to the default branch, on pull requests into it and into release
 # branches, and weekly, because new queries can find issues in unchanged code.
 # A pull request that changes only Markdown files and files under docs/ is not
-# analyzed: it changes no scanned code. Results appear under
+# analyzed: it changes no scanned code. Any other pull request is analyzed for
+# the languages whose files it changes, as tools/codeql_languages.py decides
+# from its list of changed files; the job summary lists every language,
+# analyzed or not affected. Every language is analyzed when that choice is not
+# certain: a file of an unknown type, a rename between languages, a change to
+# this workflow, to a CodeQL configuration or to the tool, or a list of
+# changed files that cannot be read in full. The tool runs from the base
+# commit, so a pull request cannot change how its own languages are chosen.
+# Pushes to the default branch, the weekly schedule and manual runs analyze
+# every language, so every commit of the default branch is analyzed in full.
+# Results appear under
 # Security -> Code scanning. It runs the security-extended query suite. Pull
 # requests are analyzed by a separate job with no write permission: it uploads
 # nothing to code scanning and keeps the SARIF as a 30-day artifact, so pull
@@ -46,8 +56,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: codeql-${{ github.ref }}
-  cancel-in-progress: true
+  # A new commit on a pull request cancels the run of the commit it replaces.
+  # Every other run has a group of its own: each commit pushed to the default
+  # branch is analyzed, never cancelled by the next push.
+  group: codeql-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -61,8 +74,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      # Lists the changed files of a pull request.
+      pull-requests: read
     outputs:
       enabled: ${{ steps.check.outputs.enabled }}
+      languages: ${{ steps.languages.outputs.languages }}
     steps:
       - name: Check visibility and opt-in
         id: check
@@ -79,6 +95,43 @@ jobs:
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Code scanning skipped: the repository is ${visibility} and CODE_SCANNING is not \"enabled\"."
           fi
+
+      - name: Check out the language chooser of the base commit
+        if: steps.check.outputs.enabled == 'true' && github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+          sparse-checkout: tools/codeql_languages.py
+          sparse-checkout-cone-mode: false
+
+      - name: Choose the languages
+        id: languages
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          every='["actions","javascript-typescript","python"]'
+          languages="$every"
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            # Any failure of the chooser, its absence included, analyzes
+            # every language.
+            if ! languages="$(python3 tools/codeql_languages.py \
+                --event "$GITHUB_EVENT_PATH" --repository "$GITHUB_REPOSITORY" \
+                --summary "$GITHUB_STEP_SUMMARY")"; then
+              languages="$every"
+              echo "::warning::The CodeQL languages could not be chosen; every language is analyzed."
+            fi
+            # Anything but a list of known languages analyzes every language.
+            if ! jq -e 'type == "array" and all(.[]; IN("actions", "javascript-typescript", "python"))' \
+                <<< "$languages" > /dev/null 2>&1; then
+              languages="$every"
+              echo "::warning::The CodeQL language choice was malformed; every language is analyzed."
+            fi
+            languages="$(jq -c . <<< "$languages")"
+          fi
+          echo "languages=${languages}" >> "$GITHUB_OUTPUT"
 
   analyze:
     # Pushes, the weekly schedule and manual runs: upload to code scanning.
@@ -123,7 +176,12 @@ jobs:
     # code scanning, and keep the SARIF as an artifact for review.
     name: Analyze pull request (${{ matrix.language }})
     needs: availability
-    if: needs.availability.outputs.enabled == 'true' && github.event_name == 'pull_request'
+    # Only the languages the pull request changes; none when it changes no
+    # file that a language reads.
+    if: >-
+      needs.availability.outputs.enabled == 'true' &&
+      github.event_name == 'pull_request' &&
+      needs.availability.outputs.languages != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -131,10 +189,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language:
-          - actions
-          - javascript-typescript
-          - python
+        language: ${{ fromJSON(needs.availability.outputs.languages) }}
     steps:
       - name: Check out the pull request merge commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
