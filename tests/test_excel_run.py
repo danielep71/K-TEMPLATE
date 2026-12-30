@@ -664,6 +664,7 @@ class CleanupTest(unittest.TestCase):
         def run(script: str, timeout: int, macro_timeout: int, watch: excel_run.Watch,
                 started: object) -> tuple[int, str]:
             assert callable(started)
+            self.while_running = excel_run.cleanup_path(folder).read_text(encoding="utf-8")
             watch.owned = (4242, 133000000000000000)
             started(4242, 133000000000000000)
             return code, output
@@ -705,6 +706,14 @@ class CleanupTest(unittest.TestCase):
             excel_run.cleanup_path(folder).write_text(cleanup, encoding="utf-8")
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(excel_run.check_cleanup(folder), 1)
+
+    def test_the_cleanup_fails_from_the_start_of_the_run_to_its_end(self) -> None:
+        # A job cancelled while Excel starts, before it can be identified, leaves a
+        # failed cleanup on record; only the end of the run records how it went.
+        _, _, cleanup = self.run_record(EXCEL_OUTPUT + "EXCEL-QUIT=EXITED\nEXCEL-RUN=DONE")
+        self.assertIn("excel-quit=UNKNOWN\n", self.while_running)
+        self.assertIn("cleanup=FAIL\n", self.while_running)
+        self.assertIn("cleanup=PASS\n", cleanup)
 
     def test_the_lock_records_the_excel_of_the_run_and_a_leftover(self) -> None:
         with tempfile.TemporaryDirectory() as parent:

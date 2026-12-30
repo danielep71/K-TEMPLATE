@@ -161,13 +161,13 @@ class FakeKernel32:
     """The kernel32 calls excel_process.end makes, with the start time of the process
     that holds the id set by the test."""
 
-    def __init__(self, start: int, exits: bool = True) -> None:
-        self.start, self.exits = start, exits
+    def __init__(self, start: int, exits: bool = True, opens: bool = True) -> None:
+        self.start, self.exits, self.opens = start, exits, opens
         self.terminated: list[int] = []
         self.closed: list[int] = []
 
     def OpenProcess(self, access: int, inherit: bool, process_id: int) -> int:  # noqa: N802
-        return 99
+        return 99 if self.opens else 0
 
     def GetProcessTimes(self, handle: int, created: object, *_: object) -> int:  # noqa: N802
         time = created._obj  # type: ignore[attr-defined]
@@ -189,9 +189,10 @@ class FakeKernel32:
 class EndTest(unittest.TestCase):
     START = 133_000_000_000_000_123
 
-    def end(self, kernel32: FakeKernel32) -> str:
+    def end(self, kernel32: FakeKernel32, error: int = 0) -> str:
         with mock.patch.object(excel_process, "WINDOWS", True), \
-                mock.patch.object(excel_process, "_kernel32", return_value=kernel32):
+                mock.patch.object(excel_process, "_kernel32", return_value=kernel32), \
+                mock.patch.object(excel_process, "_last_error", return_value=error):
             return excel_process.end(4242, self.START, 1)
 
     def test_only_the_process_with_the_recorded_start_time_is_ended(self) -> None:
@@ -202,6 +203,20 @@ class EndTest(unittest.TestCase):
         other = FakeKernel32(self.START + 1)
         self.assertEqual(self.end(other), "EXITED")
         self.assertEqual((other.terminated, other.closed), ([], [99]))
+
+    def test_a_process_that_cannot_be_opened_is_gone_only_when_no_process_has_the_id(
+            self) -> None:
+        access_denied = 5
+        for error, ended, running in ((excel_process.ERROR_INVALID_PARAMETER, "EXITED", False),
+                                      (access_denied, "UNKNOWN", None), (0, "UNKNOWN", None)):
+            with self.subTest(error=error):
+                kernel32 = FakeKernel32(self.START, opens=False)
+                self.assertEqual(self.end(kernel32, error), ended)
+                self.assertEqual(kernel32.terminated, [])
+                with mock.patch.object(excel_process, "WINDOWS", True), \
+                        mock.patch.object(excel_process, "_kernel32", return_value=kernel32), \
+                        mock.patch.object(excel_process, "_last_error", return_value=error):
+                    self.assertIs(excel_process.running(4242, self.START), running)
 
     def test_a_process_that_does_not_exit_is_reported(self) -> None:
         self.assertEqual(self.end(FakeKernel32(self.START, exits=False)), "SURVIVED")

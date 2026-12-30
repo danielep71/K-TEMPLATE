@@ -767,9 +767,6 @@ def record(root: Path, folder: Path, timeout: int, enable_timeout: int = 300,
     watch = Watch()
 
     def started(process_id: int, start: int) -> None:
-        # Until the run ends, a crash leaves a failed cleanup on record.
-        write_cleanup(cleanup, cleanup_fields(check_excel_run.UNKNOWN, Watch(),
-                                              check_excel_run.UNKNOWN))
         if holder is not None:
             excel_lock.note_excel(holder, process_id, start)
 
@@ -777,6 +774,10 @@ def record(root: Path, folder: Path, timeout: int, enable_timeout: int = 300,
     leftover = True
     try:
         try:
+            # From here until the run ends, a cancelled job or a crash leaves a failed
+            # cleanup on record: Excel may start before it can be identified.
+            write_cleanup(cleanup, cleanup_fields(check_excel_run.UNKNOWN, Watch(),
+                                                  check_excel_run.UNKNOWN))
             code, output = run_excel(script, timeout, macro_timeout, watch, started)
         except ExcelStopped as error:
             code, output, stopped = -1, error.output, error
@@ -786,7 +787,8 @@ def record(root: Path, folder: Path, timeout: int, enable_timeout: int = 300,
         host["outcome"] = stopped.outcome if stopped else OUTCOME_BY_EXIT.get(code,
                                                                               "INCOMPLETE")
         quit_result = excel_quit(output)
-        if host["outcome"] == "UNAVAILABLE" and quit_result == check_excel_run.UNKNOWN:
+        if (host["outcome"] == "UNAVAILABLE" and quit_result == check_excel_run.UNKNOWN
+                and watch.owned is None):
             quit_result = "NOT-STARTED"
         fields = cleanup_fields(quit_result, watch, excel_others(output))
         write_cleanup(cleanup, fields)

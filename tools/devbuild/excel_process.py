@@ -20,6 +20,9 @@ QUERY_LIMITED_INFORMATION = 0x1000
 TERMINATE = 0x0001
 SYNCHRONIZE = 0x00100000
 STILL_ACTIVE = 259
+# The error of OpenProcess when no process has the id. Any other error, such as
+# access denied, says nothing about whether the process runs.
+ERROR_INVALID_PARAMETER = 87
 # Window class of a standard dialog box, such as a message box or a VBA error.
 DIALOG_CLASS = "#32770"
 # A variable, not the platform test itself, so that type checkers on any platform
@@ -31,6 +34,17 @@ def _kernel32() -> Any:
     import ctypes  # noqa: PLC0415 - Windows only
 
     return ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+
+
+def _last_error() -> int:
+    import ctypes  # noqa: PLC0415 - Windows only
+
+    return int(ctypes.get_last_error())  # type: ignore[attr-defined,unused-ignore]
+
+
+def _gone() -> bool:
+    """Whether the OpenProcess that just failed failed because no process has the id."""
+    return _last_error() == ERROR_INVALID_PARAMETER
 
 
 def _start_matches(kernel32: Any, handle: int, start: int) -> bool | None:
@@ -53,7 +67,7 @@ def running(process_id: int, start: int) -> bool | None:
     kernel32 = _kernel32()
     handle = kernel32.OpenProcess(QUERY_LIMITED_INFORMATION, False, process_id)
     if not handle:
-        return False
+        return False if _gone() else None
     try:
         matches = _start_matches(kernel32, handle, start)
         code = wintypes.DWORD()
@@ -74,7 +88,7 @@ def end(process_id: int, start: int, wait: float) -> str:
     access = QUERY_LIMITED_INFORMATION | TERMINATE | SYNCHRONIZE
     handle = kernel32.OpenProcess(access, False, process_id)
     if not handle:
-        return "EXITED" if running(process_id, start) is False else "UNKNOWN"
+        return "EXITED" if _gone() else "UNKNOWN"
     try:
         matches = _start_matches(kernel32, handle, start)
         if matches is None:
