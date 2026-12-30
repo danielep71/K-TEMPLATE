@@ -77,6 +77,25 @@ Use only the categories an entry needs.
   byte; the only exception is the traffic workflow, which `--remove-traffic`
   deletes. A new repository has no `CI_RUNNER_PROFILE` variable, so it starts
   with the `GITHUB_HOSTED` profile.
+- [Excel on a self-hosted runner](docs/repo_governance/RUNNERS.md#excel-on-a-self-hosted-runner)
+  states the rules for a class C job, with what a person checks on the
+  computer, and a reference workflow. That workflow is off unless a profile
+  uses self-hosted runners, and `tests/test_runner_security.py` checks it.
+  `tools/devbuild/excel_run.py` gains what those rules need:
+  - `--lock <file>` holds a machine-wide operating-system lock while Excel
+    runs (`tools/devbuild/excel_lock.py`). The next job reports a job that
+    left its Excel running, and ends nothing;
+  - `--macro-timeout` adds a watchdog per entry point. It records which
+    dialog the run's Excel showed, then ends that instance, and only that
+    one, by its process id and start time;
+  - `--unattended` does not wait for **Enable Content**;
+  - the cleanup result is written apart, to `<folder>-cleanup.txt`, and
+    `--check-cleanup` fails when the run's Excel may still be running,
+    whatever the tests found;
+  - other Excel processes are counted and left alone.
+
+  Tests fake Excel and the process table; no Excel run was made
+  ([#671](https://github.com/danielep71/K-TEMPLATE/issues/671)).
 - The repository variable `CI_RUNNER_PROFILE` selects the
   [execution profile](docs/repo_governance/RUNNERS.md#setting-the-profile).
   Unset, every job runs where it ran before. The reviewed allowlist
