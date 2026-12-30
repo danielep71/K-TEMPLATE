@@ -161,8 +161,9 @@ Residual risks of this configuration:
    It is not an administrator and has no Microsoft account.
 2. Sign in as that account once:
    - open Excel, close its first-run dialogs, and check that it is activated;
-   - in Excel, add the folder the runner will work in as a trusted location
-     ([Excel on a self-hosted
+   - in Excel, add the folder the runner will work in as a trusted location,
+     and tick **Subfolders of this location are also trusted**: each job
+     builds its workbook several folders below it ([Excel on a self-hosted
      runner](../repo_governance/RUNNERS.md#excel-on-a-self-hosted-runner)). A
      file in a trusted location opens without the Trust Center's checks
      ([trusted
