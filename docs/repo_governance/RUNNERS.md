@@ -42,12 +42,13 @@ Rules that hold in every profile:
 - The profile and the class of each job come from trusted configuration of
   the default branch, never from the event, a pull request's files or a
   free-text input.
-- A required status check keeps its job name and reports in every profile. It
-  never waits indefinitely for a self-hosted runner: a self-hosted runner can
-  be offline, and GitHub does not move a queued job elsewhere. A required
-  check may use a self-hosted runner only when a decision made before the job
-  starts finds one available, and runs on its GitHub-hosted class otherwise;
-  without that decision, it stays GitHub-hosted.
+- A required status check keeps its job name and reports in every profile. A
+  self-hosted runner can be offline, GitHub does not move a queued job
+  elsewhere, and the job token cannot tell whether a runner is online
+  ([Availability and recovery](#availability-and-recovery)). So in
+  `GITHUB_HOSTED` and `HYBRID` a required check stays GitHub-hosted. Only
+  `SELF_HOSTED_PREFERRED` may run one on a self-hosted runner, and an outage
+  then holds every pull request until the manual recovery.
 - A public repository runs no pull request on a self-hosted runner.
 - A job that cannot run where it is routed fails; it never reports success
   without running.
@@ -94,7 +95,7 @@ from the workflow.
 | `release.yml` | `build` | `ubuntu-24.04` | D | — | Fixed placement: release. |
 | `release.yml` | `attest` | `ubuntu-24.04` | D | — | Fixed placement: release, with a write permission. |
 | `release.yml` | `draft` | `ubuntu-24.04` | D | — | Fixed placement: release, with a write permission. |
-| `repository-integrity.yml` | `repository-integrity` | `ubuntu-24.04` | D | B | The longest check and the largest saving; eligible only for pushes and for pull requests from this repository's own branches in a private repository, and, as the required check, only behind a decision that falls back to class D. |
+| `repository-integrity.yml` | `repository-integrity` | `ubuntu-24.04` | D | B | The longest check and the largest saving; eligible only for pushes and for pull requests from this repository's own branches in a private repository. As the required check, it moves only in `SELF_HOSTED_PREFERRED`, where an outage holds pull requests until the manual recovery. |
 | `scorecard.yml` | `visibility` | `ubuntu-slim` | A | — | Decides in seconds whether the analysis can run. |
 | `scorecard.yml` | `analysis` | `ubuntu-24.04` | D | — | Fixed placement: publishes results with an identity token. |
 | `settings-drift.yml` | `detect` | `ubuntu-slim` | A | — | A short read-only comparison. |
@@ -233,6 +234,125 @@ is empty until the project records one.
 | A self-hosted runner is registered with a label that names a GitHub-hosted image, and a job meant for that image reaches it unchecked. | The host isolation rules forbid such labels; the runners and their labels are reviewed when one is registered. |
 | The test misses a workflow form it does not know. | Any `runs-on` expression is checked as self-hosted, unknown events and contexts fail, and workflow changes are reviewed as code. |
 
+<a id="availability-and-recovery"></a>
+
+## 🩺 Availability and recovery
+
+A self-hosted runner can be offline, busy, misconfigured, or fail during a
+job, and GitHub keeps a job that waits for it queued for up to 24 hours.
+These rules keep that from blocking the repository.
+
+### What the job token can see
+
+The REST endpoint that lists a repository's runners and their online state
+needs the repository's administration permission, which no job token can
+have. A run on 2026-12-30 called it with the job token, holding
+`actions: read` and `contents: read`. The answer was HTTP 403:
+
+> Resource not accessible by integration
+
+No job can therefore learn whether a runner is online without a token with
+administration rights, and this design adds none.
+
+As a consequence:
+
+- **No automatic fallback on the runner's state.** A decision made before a
+  job starts knows the profile, the trust rule and the workload, never the
+  runner's state, which is always `unknown` in a real run.
+- **Recovery is manual** when a runner is down; see **Manual recovery** below.
+- **A required check never waits** for a self-hosted runner in `GITHUB_HOSTED`
+  and `HYBRID`.
+
+### The decision before a job starts
+
+A workflow that routes a job between classes runs `tools/runner_decision.py`
+once, in a small job on class A, and gives its `runner` output to the work
+job (`runs-on: ${{ fromJSON(needs.<decision>.outputs.runner) }}`). One
+decision per run means no workload runs twice. It decides in this order:
+
+1. Excel work (class C) is never eligible for a GitHub-hosted runner.
+2. A profile or runner state it does not recognise is an unreadable decision.
+   Eligible work runs on class D; other work does not run.
+3. An event the [trust rule](#trust-rule) refuses runs on class D if
+   eligible, and otherwise does not run.
+4. In `GITHUB_HOSTED`, also when no profile is set, eligible work runs on
+   class D and other work does not run.
+5. In `HYBRID`, a required check runs on class D if eligible, and otherwise
+   does not run.
+6. A runner known to be online takes the work.
+7. With the fallback on (`--fallback true`, off by default), eligible work runs
+   on class D whenever the runner is not known to be online. Because the state
+   is always `unknown` in a real run, the fallback then runs that work
+   GitHub-hosted every time. Leave it off unless that is the intent.
+8. Otherwise the work waits for its self-hosted runner.
+
+Every path writes one line to the job summary with the class chosen and the
+reason. A path that does not run fails the decision job, and GitHub then
+skips the work job. A fallback names the class D minutes
+it adds, which **Actions usage** counts in the GitHub-hosted classes. A job
+routed this way takes its runner from a step output, so it needs an entry in
+the [exceptions](#exceptions) of the security test, with the reason.
+
+GitHub reports a skipped job as successful, and a skipped job satisfies a
+required check. So the routed work job never carries a required check's
+name. The required check is a result job instead:
+
+- it runs on a GitHub-hosted label;
+- it needs the decision job and the work job;
+- its condition is exactly `always()` or `!cancelled()`, never combined with
+  another condition, and it has no `continue-on-error`;
+- its result step is the one below, unchanged: a step with no condition and
+  no `continue-on-error`, which fails unless the result of each job it needs
+  is `success`.
+
+```yaml
+result:
+  name: Repository integrity
+  needs: [decide, checks]
+  if: always()
+  runs-on: ubuntu-slim
+  steps:
+    - env:
+        RESULTS: ${{ join(needs.*.result, ' ') }}
+      run: for result in $RESULTS; do test "$result" = success; done
+```
+
+### Cases
+
+| Case | What the run shows | Required check affected | Recovery | Fallback |
+| --- | --- | --- | --- | --- |
+| Online and free | The job starts at once. | No | None needed. | Not needed. |
+| Busy | The job waits in the queue while the runner finishes another job. | No in `GITHUB_HOSTED` and `HYBRID`; in `SELF_HOSTED_PREFERRED` it waits too | Wait, or add a runner with the same labels. | None automatic: the state cannot be read. |
+| Offline briefly | The job waits, then starts when the computer wakes or the service restarts. | As for busy | Bring the computer or service back; the job then starts by itself. | None automatic. |
+| Offline for long | The job stays queued and fails after 24 hours. | As for busy | Manual recovery below. | Manual: set the profile to `GITHUB_HOSTED` and run eligible work again. Excel work waits for its runner. |
+| Configuration missing | No runner has every label, so the job waits as if offline. Or the decision reads an unknown profile and says so. | As for busy | Correct the labels, or the repository variable that sets the profile, then run the job again. | Unreadable decision: eligible work runs on class D, other work fails. |
+| Operating system incompatible | The job starts and fails at its first step that needs another system. | No in `GITHUB_HOSTED` and `HYBRID` | Fix the runner's labels so that the job no longer matches it, then run again. | None: a failure is never turned into success. |
+| Software missing | The job starts and fails at the step that needs the tool. | No in `GITHUB_HOSTED` and `HYBRID` | Install the tool on the runner, or record that the job needs it, then run again. | None: a failure is never turned into success. |
+| Failure during the job | The job fails. If the runner was lost, GitHub reports that it lost communication with it. | No in `GITHUB_HOSTED` and `HYBRID` | Run the failed jobs again once. If it fails again, treat it as a test failure. Report a cleanup failure apart from the test result. | None: a failure is never turned into success. |
+
+### Manual recovery
+
+When a self-hosted runner is down and work waits for it:
+
+1. Read the queued job's labels in its run, and check the runner in
+   **Settings > Actions > Runners**. That page needs administration rights,
+   which only a person has here.
+2. If the runner can come back soon, restart the computer or the runner
+   service. Queued jobs then start by themselves.
+3. Otherwise, set the repository variable that sets the profile to `GITHUB_HOSTED`,
+   cancel the waiting run, and run it again. Eligible work then runs on a
+   GitHub-hosted runner. Excel work does not run, and its check stays failed
+   until its runner is back.
+4. Once the runner is back, restore the previous profile.
+
+`tests/test_runner_availability.py` checks the decision on every path with a
+simulated runner state: online, offline, busy and unknown, eligible and
+non-eligible work, an unreadable decision, and the fallback on and off. It
+also fails when a required check of the repository's rulesets runs on
+anything but one GitHub-hosted image label, or continues on error. When a
+required check needs other jobs, it also fails unless the check's condition
+and result step have the form above.
+
 ## 📚 GitHub behaviour this design relies on
 
 Read in the official documentation on 2026-12-28; check it again before
@@ -248,6 +368,7 @@ changing a rule that depends on it.
 | An ephemeral or just-in-time runner takes one job and is then removed. | [Self-hosted runners reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners) |
 | Self-hosted minutes are free and do not reduce the included usage; GitHub-hosted minutes are rounded up per job. | [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [Runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing) |
 | `ubuntu-slim` is an unprivileged container with 1 CPU and a 15-minute job timeout, in public and private repositories. | [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) |
+| Listing a repository's self-hosted runners needs the administration permission; the job token has no such permission. Read on 2026-12-30. | [Self-hosted runners REST API](https://docs.github.com/en/rest/actions/self-hosted-runners), [Job token permissions](https://docs.github.com/en/actions/reference/authentication/workflow-syntax-for-github-actions#permissions) |
 
 ## 🆕 In a new repository
 

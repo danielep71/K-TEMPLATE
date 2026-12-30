@@ -65,6 +65,18 @@ Use only the categories an entry needs.
 
 ### Added
 
+- The [runner architecture](docs/repo_governance/RUNNERS.md#availability-and-recovery)
+  sets what happens when a self-hosted runner is busy, offline, misconfigured
+  or fails, with the manual recovery. A run showed that the job token cannot
+  read a repository's runners, so no fallback depends on the runner's state.
+  `tools/runner_decision.py` chooses a job's runner class before it starts
+  from the profile, the trust rule and the workload, never moves Excel work
+  to a GitHub-hosted runner, and writes the class and reason to the summary.
+  A routed job never carries a required check: a GitHub-hosted result job
+  does, because a skipped job counts as passed.
+  `tests/test_runner_availability.py` fails when a required check could wait
+  for a self-hosted runner or pass without running
+  ([#669](https://github.com/danielep71/K-TEMPLATE/issues/669)).
 - `tools/ci_portfolio.py` adds up the Actions usage of several repositories,
   scaled to 30 days, and simulates it under scenario files that move jobs
   between runner classes. It applies the plan's included amount once to the
