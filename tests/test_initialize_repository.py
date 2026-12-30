@@ -18,6 +18,7 @@ initialized, this test is gone, and the copy test is skipped anywhere else.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -54,6 +55,25 @@ ADAPTED_FILE_TESTS = ("test_repository_consistency", "test_workflow_controls",
                       "test_check_issues", "test_setup_repository", "test_check_doc_commands")
 INITIALIZER = initialize.INITIALIZER
 FORMS = [f"{initialize.ISSUE_FORMS}/{name}" for name in sorted(check_issues.FORM_PRIORITIES)]
+# The workflows and the tools that report and lower their Actions minutes,
+# which reach a copy as they are: the initializer adapts none of them, and
+# --remove-traffic only deletes the traffic workflow.
+CI_TOOLS = ("tools/ci_usage.py", "tools/ci_portfolio.py", "tools/ci_prices.json",
+            "tools/codeql_languages.py", "tools/run_tests.py", "tools/runner_decision.py",
+            "tools/runner_routing.py", ".github/runner-classes.json")
+CI_GUIDES = ("docs/repo_governance/CI_USAGE.md", "docs/repo_governance/RUNNERS.md",
+             "docs/repo_governance/PRIVATE_REPOSITORIES.md",
+             "docs/repo_governance/PRIVATE_MIGRATION.md")
+
+
+def ci_files(root: Path) -> set[str]:
+    """Return the workflows, scenarios and CI tools tracked under root."""
+    found = {path.relative_to(root).as_posix()
+             for folder in (".github/workflows", "tools/ci_scenarios")
+             for path in (root / folder).iterdir() if path.is_file()}
+    return found | {path for path in CI_TOOLS if (root / path).is_file()}
+
+
 # Only the template still holds the template-only section; once it is
 # initialized, a copy of this tree has nothing left to adapt.
 IS_TEMPLATE = (ROOT / "AGENTS.md").is_file() and \
@@ -673,6 +693,14 @@ class GeneratedRepositoryTest(unittest.TestCase):
         self.assertFalse(plain & {*initialize.TRAFFIC_FILES, initialize.SETTINGS_CONFIG,
                                   initialize.VERIFICATION_DEPTH, *FORMS}, plain)
         self.assertTrue(set(INITIALIZER) <= plain)
+        # The CI efficiency changes reach the copy unchanged.
+        template_ci = ci_files(ROOT)
+        self.assertTrue({*CI_TOOLS, check_repository.TRAFFIC_WORKFLOW} <= template_ci)
+        self.assertFalse(plain & template_ci, plain)
+        # Negative control: a plan that does change a CI file is seen.
+        removing = initialize.plan(self.root, dataclasses.replace(OPTIONS, remove_traffic=True))
+        self.assertEqual({change.path for change in removing} & template_ci,
+                         {check_repository.TRAFFIC_WORKFLOW})
 
         dry_run = self.initialize(*options)
         self.assertEqual(dry_run.returncode, 0, dry_run.stderr)
@@ -699,6 +727,13 @@ class GeneratedRepositoryTest(unittest.TestCase):
         # Last, it removed itself and its test.
         for path in (*INITIALIZER, *initialize.TRAFFIC_FILES):
             self.assertFalse((self.root / path).exists(), path)
+        # Every workflow and CI tool but the traffic workflow is the template's,
+        # byte for byte, and the guides that explain them are there.
+        self.assertEqual(ci_files(self.root), template_ci - {check_repository.TRAFFIC_WORKFLOW})
+        for path in sorted(ci_files(self.root)):
+            self.assertEqual((self.root / path).read_bytes(), (ROOT / path).read_bytes(), path)
+        for guide in CI_GUIDES:
+            self.assertTrue((self.root / guide).is_file(), guide)
         # No evidence row cites a commit or an issue of the template.
         installation = (self.root / initialize.INSTALLATION).read_text(encoding="utf-8")
         rows = installation.split(initialize.TESTED_HEADER, 1)[1].split("\n")[2]

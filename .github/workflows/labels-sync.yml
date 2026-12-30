@@ -20,8 +20,10 @@ permissions:
   contents: read
 
 concurrency:
+  # A writer is never cancelled mid-reconcile: a newer run waits, and GitHub
+  # keeps only the newest waiting run, which reconciles the newest labels.
   group: labels-sync-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -31,7 +33,8 @@ jobs:
   reconcile:
     name: Reconcile live labels
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: ubuntu-24.04
+    # A short job: the 1-CPU runner (docs/repo_governance/CI_USAGE.md#runner-classes).
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read

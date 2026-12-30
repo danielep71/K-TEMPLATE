@@ -65,6 +65,90 @@ Use only the categories an entry needs.
 
 ### Added
 
+- The [repository setup](docs/setup/REPOSITORY_SETUP.md#-adopt-later-template-changes)
+  guide explains how a repository created from an earlier template commit
+  adopts later template changes, such as the runner classes, triggers and
+  concurrency rules and the private profile. The template's changes come as
+  a three-way diff from the template commit the repository came from, so the
+  project's own changes stay and a line both changed is a conflict, never an
+  overwrite. It then measures the result with `tools/ci_usage.py`. A test of
+  the initializer checks that every workflow and CI tool, the runner profile
+  `.github/runner-classes.json` included, reaches an initialized copy byte for
+  byte; the only exception is the traffic workflow, which `--remove-traffic`
+  deletes. A new repository has no `CI_RUNNER_PROFILE` variable, so it starts
+  with the `GITHUB_HOSTED` profile.
+- The repository variable `CI_RUNNER_PROFILE` selects the
+  [execution profile](docs/repo_governance/RUNNERS.md#setting-the-profile).
+  Unset, every job runs where it ran before. The reviewed allowlist
+  `.github/runner-classes.json` lets Minimum Python move to a self-hosted
+  runner in `HYBRID` and `SELF_HOSTED_PREFERRED`, and Repository integrity
+  only in `SELF_HOSTED_PREFERRED`, for trusted events. Each such job takes
+  its runner from one `runs-on` expression and writes its profile and class
+  to the job summary. `tools/runner_routing.py` prints the expression, and
+  `tests/test_runner_routing.py` simulates it for each profile and event.
+  The runner security test now accepts the trust gate inside that
+  expression, so a required check is routed without ever being skipped
+  ([#670](https://github.com/danielep71/K-TEMPLATE/issues/670)).
+- [Moving to private](docs/repo_governance/PRIVATE_MIGRATION.md), the
+  playbook to make a repository created from the template private and to
+  turn it back. It covers:
+  - what cannot be undone;
+  - the checks before and after the change, each with who runs it and what
+    passes;
+  - the rollback;
+  - the migration record, with the measurements and stop criteria of a pilot
+    ([#661](https://github.com/danielep71/K-TEMPLATE/issues/661)).
+- The [runner architecture](docs/repo_governance/RUNNERS.md#availability-and-recovery)
+  sets what happens when a self-hosted runner is busy, offline, misconfigured
+  or fails, with the manual recovery. A run showed that the job token cannot
+  read a repository's runners, so no fallback depends on the runner's state.
+  `tools/runner_decision.py` chooses a job's runner class before it starts
+  from the profile, the trust rule and the workload, never moves Excel work
+  to a GitHub-hosted runner, and writes the class and reason to the summary.
+  A routed job never carries a required check: a GitHub-hosted result job
+  does, because a skipped job counts as passed.
+  `tests/test_runner_availability.py` fails when a required check could wait
+  for a self-hosted runner or pass without running
+  ([#669](https://github.com/danielep71/K-TEMPLATE/issues/669)).
+- `tools/ci_portfolio.py` adds up the Actions usage of several repositories,
+  scaled to 30 days, and simulates it under scenario files that move jobs
+  between runner classes. It applies the plan's included amount once to the
+  portfolio total, prints the assumptions of every scenario, refuses to move
+  Excel work to a GitHub-hosted runner and reports local costs apart. Five
+  scenarios ship in `tools/ci_scenarios/`, from today's configuration to
+  hybrid execution with change-aware validation
+  ([#672](https://github.com/danielep71/K-TEMPLATE/issues/672)).
+- The Actions usage report places each job in a runner class from its labels
+  and reports, per class and per workflow, the time jobs waited for a runner
+  next to their execution time, failed and cancelled minutes, and for a
+  self-hosted Linux runner the GitHub-hosted cost it avoided
+  ([#672](https://github.com/danielep71/K-TEMPLATE/issues/672)).
+- The [runner architecture](docs/repo_governance/RUNNERS.md#-self-hosted-security)
+  sets the security rules for any job that may run on a self-hosted runner:
+  only pushes to the default and release branches, dispatches, schedules, and
+  pull requests from this repository's own branches, opened by a person, in a
+  private repository; routing from trusted configuration only; read-only
+  permissions, no secret but the job token, clean checkouts without kept
+  credentials; host isolation and residual risks. The new
+  `tests/test_runner_security.py` checks every workflow against them, with an
+  exception list that needs a reason per job and rule
+  ([#668](https://github.com/danielep71/K-TEMPLATE/issues/668)).
+- The [runner architecture](docs/repo_governance/RUNNERS.md) defines four
+  runner classes (GitHub-hosted lightweight and standard, self-hosted Linux and
+  self-hosted Windows with Excel), the `GITHUB_HOSTED`, `HYBRID` and
+  `SELF_HOSTED_PREFERRED` execution profiles, the jobs that stay GitHub-hosted
+  in every profile, and the place of every job today. Every job still runs on
+  a GitHub-hosted runner, and `tests/test_workflow_controls.py` fails when a
+  job has no row in the guide or its runner differs from it
+  ([#667](https://github.com/danielep71/K-TEMPLATE/issues/667)).
+- `tools/ci_usage.py` reports the GitHub Actions usage of each workflow:
+  runs by trigger and outcome, billed minutes with GitHub's per-job rounding,
+  median and P95 run time, minutes of cancelled jobs, jobs that never got a
+  runner, list cost from a dated price table (`tools/ci_prices.json`) and
+  artifact storage. It is read-only, writes JSON, CSV and Markdown, can work
+  offline from an export and compares two reports. The
+  [Actions usage](docs/repo_governance/CI_USAGE.md) guide explains it
+  ([#652](https://github.com/danielep71/K-TEMPLATE/issues/652)).
 - A [decision log](docs/repo_governance/DECISIONS.md) collects the decisions of
   lasting effect, each with its source, and says how to add one. The governance
   index and `ISSUE_LABELS.md` link it
@@ -276,6 +360,87 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- `tools/ci_usage.py --compare` normalises for activity
+  ([Actions usage](docs/repo_governance/CI_USAGE.md)):
+  - The report counts a window's pull requests: the distinct head branches of
+    its `pull_request` and `pull_request_target` runs.
+  - The comparison names both windows with their days and pull requests, and
+    lists the total first, then each workflow, per day and per pull request.
+    It shows the list cost and the relative change of the cost and of the
+    cancelled minutes.
+  - A report made before pull requests were counted shows no figure per pull
+    request; make it again from its export with `--input`.
+- A private repository reports each security control it cannot run as
+  `NOT AVAILABLE`, with its reason, in the job summary, never as a pass:
+  code scanning, OpenSSF Scorecard, the build provenance attestation and the
+  wiki links of the link check. `tools/release.py verify-published` reports
+  code scanning and Scorecard from the release commit's check runs, lists the
+  controls `NOT AVAILABLE` apart on its last line, and no longer lets the
+  release notes excuse a missing attestation on a repository GitHub does not
+  report as private. The new
+  [private repositories](docs/repo_governance/PRIVATE_REPOSITORIES.md) guide
+  holds the capability matrix with its sources, and
+  `tests/test_workflow_controls.py` fails on a gated job without its
+  `NOT AVAILABLE` line, an unclassified action, or a step that reaches a host
+  outside GitHub unlisted
+  ([#657](https://github.com/danielep71/K-TEMPLATE/issues/657)).
+- The [Actions usage](docs/repo_governance/CI_USAGE.md#-caches-and-artifact-retention)
+  guide records why no workflow uses a dependency cache (a pip cache would
+  save under a second of a Repository integrity run billed one minute either
+  way) and, for every artifact, what it holds, its 30-day retention and where
+  its evidence outlives it. `tests/test_workflow_controls.py` fails when an
+  artifact's retention changes or a new one is added without that record, or
+  when a setup step turns on a dependency cache
+  ([#660](https://github.com/danielep71/K-TEMPLATE/issues/660)).
+- **CodeQL** analyzes a pull request only for the languages whose files it
+  changes, as the new `tools/codeql_languages.py` decides from the base
+  commit, and lists every language, analyzed or not affected, in the job
+  summary. Every language is analyzed when the choice is not certain: a file
+  of an unknown type, a rename between languages, a change to the workflow,
+  to a CodeQL configuration or to the chooser, or a list of changed files that
+  cannot be read in full. Pushes to the default branch, the weekly run and
+  manual runs still analyze every language, and a push run is no longer
+  cancelled by the next push. On the pull requests merged in the 90 days
+  before, the choice would have run 37% fewer language jobs
+  ([#658](https://github.com/danielep71/K-TEMPLATE/issues/658)).
+- **OpenSSF Scorecard** starts on a push to the default branch only, instead
+  of on every push: 606 of its 663 push runs in 90 days were on other
+  branches, where every job skipped. Its push filter names the branch, and the
+  `codeql-default-branch` check now fails when it names another. **Sync issue
+  labels** no longer cancels a running reconciliation: a newer run waits.
+  Every workflow keeps the concurrency rule of its family, which
+  [Actions usage](docs/repo_governance/CI_USAGE.md#-concurrency) lists and
+  `tests/test_workflow_controls.py` checks
+  ([#656](https://github.com/danielep71/K-TEMPLATE/issues/656)).
+- The `tests` check of Repository integrity runs the unit tests in parallel,
+  one test module per process and one process per CPU, with
+  `tools/run_tests.py`. It still runs every test: it fails when a module's
+  process fails or when a test that `python -m unittest discover -s tests`
+  collects neither ran nor was skipped with its whole class or module. The
+  hosted job takes 52 seconds instead of 70, one billed minute instead of two
+  ([#655](https://github.com/danielep71/K-TEMPLATE/issues/655)).
+- **Keep milestones issue-only** starts a job on a pull request event only
+  where it can act: the removal when the event's payload shows a milestone,
+  and the watch of the scheduled scan when the pull request opens or reopens.
+  Edits of a pull request without a milestone start no job. The triggers,
+  permissions, daily scan and its checks are unchanged
+  ([milestone standard](docs/repo_governance/MILESTONE_WORKFLOW.md),
+  [#659](https://github.com/danielep71/K-TEMPLATE/issues/659)).
+- **Issue triage** queues its runs instead of cancelling them: the running
+  audit finishes and each newer event replaces the pending run before it
+  starts, so no started job is billed for a cancelled audit and every burst
+  of issue edits still ends with a full audit read after its last event. A
+  daily run at 02:37 UTC audits changes that fire no issue event. The audit
+  stays a full audit of every open issue
+  ([#654](https://github.com/danielep71/K-TEMPLATE/issues/654)).
+- The governance jobs (Closing keywords, Issue triage, label sync and drift,
+  Link check, Keep milestones issue-only, Settings drift, Traffic history)
+  and the CodeQL and Scorecard availability checks run on the 1-CPU
+  `ubuntu-slim` runner, a third of the per-minute price of `ubuntu-24.04`.
+  Repository integrity, Minimum Python, the analyses and the release keep
+  `ubuntu-24.04`; `tests/test_workflow_controls.py` enforces the list and the
+  15-minute timeout ([runner classes](docs/repo_governance/CI_USAGE.md#runner-classes),
+  [#653](https://github.com/danielep71/K-TEMPLATE/issues/653)).
 - **Repository integrity** verifies that the tree it checks is the commit that
   the event names. A step right after the checkout fails the job, naming both
   SHAs, unless `HEAD` is `GITHUB_SHA` and, for a pull request, its second

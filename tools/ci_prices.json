@@ -1,0 +1,25 @@
+{
+  "source": "https://docs.github.com/en/billing/reference/actions-runner-pricing",
+  "retrieved": "2026-12-28",
+  "currency": "USD",
+  "per_minute": {
+    "linux": 0.006,
+    "linux_slim": 0.002,
+    "linux_arm": 0.005,
+    "windows": 0.01,
+    "macos": 0.062,
+    "self_hosted": 0.0
+  },
+  "hosted_equivalent": {
+    "B": "linux",
+    "C": null
+  },
+  "hosted_equivalent_note": "The GitHub-hosted price class whose list cost a self-hosted class avoids. B replaces the 2-core Linux runner; C has none, because no GitHub-hosted runner has Excel.",
+  "included": {
+    "monthly": 18.0,
+    "plan": "GitHub Pro, personal account",
+    "source": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+    "retrieved": "2026-12-28",
+    "note": "Included compute is a monetary amount per account and month; self-hosted minutes do not use it. The tool applies it once to a portfolio total."
+  }
+}

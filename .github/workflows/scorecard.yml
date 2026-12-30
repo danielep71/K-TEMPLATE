@@ -15,9 +15,13 @@ name: OpenSSF Scorecard
 
 on:
   branch_protection_rule:
-  # No branch filter, so a renamed default branch needs no edit here; the job
-  # condition skips every other branch.
+  # Only the default branch, by its name in this repository: a push to any
+  # other branch would start a run whose jobs are all skipped. After renaming
+  # the default branch, rename it here too; the codeql-default-branch check of
+  # Repository integrity fails until then.
   push:
+    branches:
+      - main
   schedule:
     # Weekly, off the hour; GitHub may start scheduled runs late.
     - cron: "41 5 * * 4"
@@ -39,7 +43,8 @@ jobs:
     if: >-
       github.event_name == 'schedule' ||
       github.ref_name == github.event.repository.default_branch
-    runs-on: ubuntu-24.04
+    # A short job: the 1-CPU runner (docs/repo_governance/CI_USAGE.md#runner-classes).
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read
@@ -56,7 +61,11 @@ jobs:
             echo "public=true" >> "$GITHUB_OUTPUT"
           else
             echo "public=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Scorecard skipped: the repository is ${visibility}."
+            # Not a pass: the summary says the control did not run
+            # (docs/repo_governance/PRIVATE_REPOSITORIES.md).
+            reason="the repository is ${visibility}, and Scorecard publishes its results"
+            echo "::notice::NOT AVAILABLE: OpenSSF Scorecard (${reason})."
+            echo "NOT AVAILABLE: OpenSSF Scorecard (${reason}); no analysis ran." >> "$GITHUB_STEP_SUMMARY"
           fi
 
   analysis:

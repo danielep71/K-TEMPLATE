@@ -127,6 +127,17 @@ you can tell intended behaviour from a vulnerability.
   report it. Deleting it does not undo its exposure
   ([handling a finding](docs/repo_governance/DISTRIBUTION.md#-handling-a-finding)).
 
+## 🔒 Private repositories
+
+A private repository on a plan without GitHub Code Security, GitHub Secret
+Protection or Enterprise Cloud has no code scanning, secret scanning, push
+protection or build provenance attestation, and does not run OpenSSF
+Scorecard. Each workflow and the release evidence report such a control as
+`NOT AVAILABLE`, never as passed, and nothing sends the repository's content
+outside GitHub
+([private repositories](docs/repo_governance/PRIVATE_REPOSITORIES.md)).
+Dependabot alerts and security updates stay on.
+
 ## 📦 Before distribution
 
 Before the repository is made public, a copy is shared or a release is

@@ -7,6 +7,13 @@ run-name: "Issue triage — ${{ github.event_name }} by ${{ github.actor }}"
 # Read-only: it never changes an issue. A failed run is the triage signal;
 # I resolve each finding by hand (docs/repo_governance/ISSUE_LABELS.md).
 # Issue events run the workflow from the default branch only.
+#
+# One edit session fires several events within seconds. Runs queue rather than
+# cancel each other: the running audit finishes, and each new event replaces
+# the pending run before it starts, so every burst ends with one full audit
+# that read the issues after its last event, and no started job is cancelled.
+# The daily scan audits whatever changed without an issue event, such as the
+# label catalogue, or a run that failed for a reason outside the issues.
 
 on:
   issues:
@@ -28,6 +35,8 @@ on:
       - closed
       - opened
       - deleted
+  schedule:
+    - cron: "37 2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -35,7 +44,7 @@ permissions:
 
 concurrency:
   group: issue-triage
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 defaults:
   run:
@@ -44,7 +53,8 @@ defaults:
 jobs:
   audit:
     name: Audit open issues
-    runs-on: ubuntu-24.04
+    # A short job: the 1-CPU runner (docs/repo_governance/CI_USAGE.md#runner-classes).
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions:
       contents: read

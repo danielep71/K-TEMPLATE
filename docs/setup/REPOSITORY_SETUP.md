@@ -9,7 +9,7 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#-before-you-start)
 [![Verification](https://img.shields.io/badge/Verification-Read_back_after_apply-00875A?style=flat-square)](#-verification-and-recovery)
 
-[Prepare](#-before-you-start) · [Launch](#%EF%B8%8F-launch-sequence) · [Labels](#%EF%B8%8F-initialize-issue-labels) · [Coverage](#%EF%B8%8F-what-this-applies) · [Clean up](#-after-launch-keep-adapt-or-remove) · [Maintain](#-maintain-the-baseline)
+[Prepare](#-before-you-start) · [Launch](#%EF%B8%8F-launch-sequence) · [Labels](#%EF%B8%8F-initialize-issue-labels) · [Coverage](#%EF%B8%8F-what-this-applies) · [Clean up](#-after-launch-keep-adapt-or-remove) · [Adopt](#-adopt-later-template-changes) · [Maintain](#-maintain-the-baseline)
 
 </div>
 
@@ -284,8 +284,8 @@ inherited policies may impose additional restrictions.
 | `docs/repo_governance/DISTRIBUTION.md` | **Keep and adapt** | The review to record before making the repository public, sharing a copy or publishing a release, with the full-history scan. Add the project's own search patterns. |
 | `README.md` | **Adapt** | Replace the template's title, introduction and banner with the project's purpose, installation and usage. The initializer replaces the *Start a new repository* section and the template's wiki links, which are template-only sections, with a table of the main guides; keep it current as guides are added. |
 | `LICENSE` | **Keep or replace** | MPL-2.0 by default. The integrity workflow requires a non-empty `LICENSE`. |
-| Default branch other than `main` | **Adapt** | Rename `main` in the `push` branch lists of `.github/workflows/repository-integrity.yml`, `.github/workflows/minimum-python.yml` and `.github/workflows/codeql.yml`, and in the `pull_request` branch list of `codeql.yml`. **Repository integrity** fails while they omit the default branch. |
-| Code scanning and release attestations on a private repository | **Set** | Leave GitHub's code scanning default setup off: it rejects the results of `.github/workflows/codeql.yml`. On a private repository, CodeQL needs GitHub Code Security and the repository variable `CODE_SCANNING` set to `enabled`, and release attestations need GitHub Enterprise Cloud and the variable `RELEASE_ATTESTATIONS` set to `enabled`; without them both are skipped ([settings reference](../repo_governance/SETTINGS.md)). |
+| Default branch other than `main` | **Adapt** | Rename `main` in the `push` branch lists of `.github/workflows/repository-integrity.yml`, `.github/workflows/minimum-python.yml`, `.github/workflows/codeql.yml` and `.github/workflows/scorecard.yml`, and in the `pull_request` branch list of `codeql.yml`. **Repository integrity** fails while they omit the default branch. |
+| Code scanning and release attestations on a private repository | **Set** | Leave GitHub's code scanning default setup off: it rejects the results of `.github/workflows/codeql.yml`. On a private repository, CodeQL needs GitHub Code Security and the repository variable `CODE_SCANNING` set to `enabled`, and release attestations need GitHub Enterprise Cloud and the variable `RELEASE_ATTESTATIONS` set to `enabled`. Without them, each run says in its summary that the control is `NOT AVAILABLE`, and never reports it as passed ([settings reference](../repo_governance/SETTINGS.md), [private repositories](../repo_governance/PRIVATE_REPOSITORIES.md)). To make a public repository private later, follow the [migration playbook](../repo_governance/PRIVATE_MIGRATION.md). |
 | `docs/VBA_HOUSE_STYLE.md`, `docs/REPOSITORY_STRUCTURE.md`, `docs/PUBLIC_API.txt`, `INSTALLATION.md` | **Keep and adapt** | VBA naming, layout, contracts, errors and cleanup; component locations and dependency direction; the inventory of the supported and project-public VBA declarations; import, export, upgrade, troubleshooting and removal. Replace `<REGIME>` with the project's short name, and adapt the host policy. The initializer removes the template's tested environments: record the runs of the new repository. The static checks of VBA source read the facade prefix from the house style's naming table. If you import existing modules that are not in the house-style layout, list them in the [layout baseline](../VBA_HOUSE_STYLE.md#source-representation), which the formatter and the layout check both read, instead of reformatting them all at once. |
 | `RELEASING.md`, `CHANGELOG.md`, `docs/release/`, `tools/check_changelog.py`, `tests/test_check_changelog.py` | **Keep and adapt** | The release process, the changelog, and the certification and closeout records. Replace the changelog's entries and its link references with the new repository's: **Repository integrity** fails while a link reference points to another repository. Keep or restore the introduction's "No version has been released" sentence, delete `VERSION` if the template has one (it exists once a template release is prepared), and reset *Current status* in `RELEASING.md` to no release; **Repository integrity** fails while these disagree with a changelog that holds no dated release. Create `VERSION` when you prepare the first release. |
 | `docs/methodology/` | **Keep and adapt** | Sources, data contract, calculation contracts, validation plan, the numerical test-case format, the workbook contract and the VBA test harness guide. Replace each illustrative row with the project's entries as decisions are taken. The *Datasets* table and the field tables of `DATA_CONTRACT.md` are rendered from `docs/methodology/data-contract.json`: replace its illustrative dataset `DS-01` there with the project's datasets, each with its file or sheet, encoding, delimiter and decimal separator and its fields, then run `python tools/render_docs.py --write`. In the same change, remove both illustrative cases and their row of the *Traceability* table, and replace `ACC-01`, as the next row says. **Repository integrity** fails while a table differs from the file, and `python tools/check_data_contract.py --dataset DS-NN FILE` validates a real input file against it. The host behaviour entry `HB-01` concerns `tools/check_excel_run.py`, `HB-02` to `HB-04` concern `tools/devbuild/excel_run.py` and hold for the host they name, `HB-05` concerns `tools/devbuild/build_workbook.py` and the identity by rebuild of `tools/check_excel_run.py`, and `HB-06` and `HB-07` concern the harness and installation guides; keep them, delete the template's issue and commit references from their *Issue* and *Result* columns, which this repository's history cannot resolve, and record your own host when you measure it. |
@@ -432,6 +432,127 @@ which one failed; rerun preview to see what remains.
 A passing check on the current HEAD is a prerequisite, not proof of future workflow
 coverage or destructive enforcement testing. Verification covers the documented
 settings, not every GitHub setting or inherited policy.
+
+## 🔁 Adopt later template changes
+
+A repository created from the template keeps the workflows, tools and guides
+of the template commit it came from. Later template changes reach it only
+when you adopt them: for example, the runner classes, triggers and
+concurrency rules that lower the Actions minutes a private repository pays
+for, and the private profile, which reports each control a private
+repository cannot run as `NOT AVAILABLE`.
+
+Adopt them as a diff, not by copying files: the diff from the template commit
+the repository came from (`BASE`) to the template commit you adopt (`NEW`),
+applied three-way. The template's changes apply, the project's own changes
+stay, and a line that both changed becomes a conflict for you to resolve; no
+file is overwritten.
+
+| Step | What passes |
+| --- | --- |
+| 1. Fetch the template, and find `BASE` and `NEW` | Both are commits of the template |
+| 2. Apply the diff on a task branch | `git apply` lists every file it changed; any conflict is listed, not overwritten |
+| 3. Resolve the conflicts | No file is left unmerged |
+| 4. Render the generated blocks and run the checks | `repository: PASS` |
+| 5. Measure | A usage report of the 14 days before the adoption, then the comparison 14 days after |
+| 6. Record `NEW` | The pull request and the changelog name it: it is the next adoption's `BASE` |
+
+1. Fetch the template. `BASE` is the template commit recorded when the
+   repository was created (*Destination* in [Before you start](#-before-you-start)).
+   If it was not recorded, take the last template commit before the
+   repository's first commit, by its date; the three-way apply then shows
+   any difference as a conflict. `NEW` is the template commit you adopt,
+   normally the head of its default branch:
+
+   ```sh
+   git remote add template https://github.com/TEMPLATE-OWNER/TEMPLATE.git
+   git fetch template
+   git log -1 --format=%H --before=YYYY-MM-DD template/main
+   ```
+
+2. Start from a clean working tree: `git status --short` prints nothing.
+   On a task branch, list what changed and apply it. The diff takes every
+   file, configuration such as `pyproject.toml` included, so that the tools
+   and the settings they read change together. It leaves out only the files
+   the project owns from the start, which the initializer rewrote or
+   deleted (`README.md`, `CHANGELOG.md`, `VERSION`), and the initializer,
+   which removed itself. Add `':!PATH'` for every other file the repository
+   deleted, such as the files an option of the initializer removed:
+   `git apply` refuses a patch to a file that is not there, and then
+   changes nothing.
+
+   ```sh
+   git switch -c chore/adopt-template-changes
+   git diff --stat BASE NEW -- . ':!README.md' ':!CHANGELOG.md' ':!VERSION' ':!tools/initialize_repository.py' ':!tests/test_initialize_repository.py'
+   git diff --binary --output=.git/template.patch BASE NEW -- . ':!README.md' ':!CHANGELOG.md' ':!VERSION' ':!tools/initialize_repository.py' ':!tests/test_initialize_repository.py'
+   git apply --3way .git/template.patch
+   ```
+
+   The patch is written under `.git/`, so it can never be committed.
+
+3. Resolve each conflict. This lists the files left unmerged:
+
+   ```sh
+   git diff --name-only --diff-filter=U
+   ```
+
+   Each holds both versions between `<<<<<<< ours` and `>>>>>>> theirs`. Keep
+   what the project needs, remove the markers, then `git add` the file. A
+   workflow that the project changed on purpose, such as its runner, keeps
+   its value, as long as `tests/test_workflow_controls.py` still passes.
+
+   A change can still name a file the repository deleted: a new guide may
+   hold a row for a workflow the repository removed, and an index may
+   conflict beside a row the initializer took out. Delete those rows: the
+   checks of step 4 name each one that is left.
+
+4. Render the blocks that the guides generate from the workflows and tools,
+   then run every check:
+
+   ```sh
+   python tools/render_docs.py --write
+   python tools/check_repository.py --template false
+   ```
+
+   If the patch changed `docs/setup/repository-settings.json`, preview and
+   apply the settings again ([Launch sequence](#%EF%B8%8F-launch-sequence)).
+   On a private repository, the CodeQL and Scorecard runs and the release
+   draft then say what is `NOT AVAILABLE`
+   ([private repositories](../repo_governance/PRIVATE_REPOSITORIES.md)).
+
+5. Measure what the adoption saves. `tools/ci_usage.py` reads the run
+   history, so the version the patch brings also reads the runs from before
+   it. Before you merge, keep the report of the last 14 days; 14 days after
+   the merge, compare
+   ([Actions usage](../repo_governance/CI_USAGE.md)):
+
+   ```sh
+   GITHUB_TOKEN="$(gh auth token)" python tools/ci_usage.py --repository OWNER/NEW-REPO --since YYYY-MM-DD --output-dir test-results/adoption-before
+   GITHUB_TOKEN="$(gh auth token)" python tools/ci_usage.py --repository OWNER/NEW-REPO --since YYYY-MM-DD --compare test-results/adoption-before/report.json --output-dir test-results/adoption-after
+   ```
+
+6. Merge through a pull request that names `BASE`, `NEW` and each conflict
+   with how it was resolved, and add an entry to `CHANGELOG.md` that names
+   `NEW`. Delete `.git/template.patch`.
+
+To undo an adoption:
+
+- **Before it is committed:** `git apply` has already changed the working
+  tree and the index, and switching branches keeps those changes. On the
+  task branch, discard them, then delete the branch. `git reset --hard` and
+  `git clean -fd` discard every uncommitted change and untracked file,
+  which is why step 2 starts from a clean tree:
+
+  ```sh
+  git reset --hard
+  git clean -fd
+  git switch main
+  git branch -D chore/adopt-template-changes
+  ```
+
+- **Committed, not merged:** switch back and delete the task branch.
+- **Merged:** revert its pull request; the repository goes back to its
+  previous workflows.
 
 ## 🔄 Maintain the baseline
 
