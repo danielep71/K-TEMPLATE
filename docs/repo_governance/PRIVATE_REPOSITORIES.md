@@ -52,9 +52,7 @@ The profile of a repository is its own state, read when a workflow runs: its
 visibility, from the API or the event, and two repository variables that turn
 on a paid capability. There is no separate profile file, which could fall out
 of step with that state, and the workflow token cannot read the security
-settings that a file would have to be checked against. The runner profile of
-[#670](https://github.com/danielep71/K-TEMPLATE/issues/670) follows the same
-rule, with its own variable.
+settings that a file would have to be checked against.
 
 | Control | Where it is decided | Runs when | Otherwise |
 | --- | --- | --- | --- |

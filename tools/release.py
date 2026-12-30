@@ -502,7 +502,10 @@ def security_controls(repository: str, sha: str, private: bool,
                  "CODE_SCANNING set to enabled"),
                 ("OpenSSF Scorecard", [SCORECARD_CHECK] if SCORECARD_CHECK in conclusions else [],
                  "Scorecard runs only on a public repository, because it publishes its results"))
-    for control, names, reason in controls:
+    for control, listed, reason in controls:
+        # A check run that was only ever skipped is a job that did not run,
+        # as a gated job is on a private repository: not a failure.
+        names = [name for name in listed if conclusions[name] - {"skipped"}]
         failed = [f"{name}: {', '.join(sorted(conclusions[name]))}" for name in names
                   if "success" not in conclusions[name]]
         if names and not failed:

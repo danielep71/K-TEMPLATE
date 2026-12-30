@@ -954,7 +954,10 @@ class VerifyPublishedTest(unittest.TestCase):
                               {"name": "Code scanning availability", "conclusion": "success"},
                               {"name": "Analyze (${{ matrix.language }})",
                                "conclusion": "skipped"},
-                              {"name": "Repository visibility", "conclusion": "success"}]
+                              {"name": "Repository visibility", "conclusion": "success"},
+                              # The gated jobs, skipped where the control cannot run.
+                              {"name": "Scorecard analysis", "conclusion": "skipped"},
+                              {"name": "Analyze (python)", "conclusion": "skipped"}]
         facts = self.facts()
         self.assertIn((release.NOT_AVAILABLE,
                        f"code scanning: no analysis ran on {COMMIT}; a private repository is "
@@ -986,6 +989,18 @@ class VerifyPublishedTest(unittest.TestCase):
                                "check runs; review it before relying on the release"), facts)
         self.assertEqual(release.not_available(facts), [])
         self.assertNotIn("FAIL", [status for status, _ in facts])
+
+    def test_a_skipped_check_run_elsewhere_is_a_note_of_no_analysis(self) -> None:
+        self.gh.check_runs = [{"name": "Repository integrity", "conclusion": "success"},
+                              {"name": "Analyze (python)", "conclusion": "success"},
+                              {"name": "Scorecard analysis", "conclusion": "skipped"}]
+        facts = self.facts()
+        self.assertIn(("NOTE", f"OpenSSF Scorecard: no analysis of {COMMIT} is among its "
+                               "check runs; review it before relying on the release"), facts)
+        # A skipped run beside a successful one does not hide the success.
+        self.gh.check_runs.append({"name": "Scorecard analysis", "conclusion": "success"})
+        self.assertIn(("PASS", f"OpenSSF Scorecard succeeded on {COMMIT}: Scorecard analysis"),
+                      self.facts())
 
     def test_the_check_runs_are_read_page_by_page(self) -> None:
         pages = {1: [{"name": "Repository integrity", "conclusion": "success"}],
