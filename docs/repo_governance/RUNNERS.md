@@ -299,8 +299,11 @@ name. The required check is a result job instead:
 
 - it runs on a GitHub-hosted label;
 - it needs the decision job and the work job;
-- it runs with `if: always()`;
-- it fails unless the result of each job it needs is `success`.
+- its condition is exactly `always()` or `!cancelled()`, never combined with
+  another condition, and it has no `continue-on-error`;
+- its result step is the one below, unchanged: a step with no condition and
+  no `continue-on-error`, which fails unless the result of each job it needs
+  is `success`.
 
 ```yaml
 result:
@@ -346,9 +349,9 @@ When a self-hosted runner is down and work waits for it:
 simulated runner state: online, offline, busy and unknown, eligible and
 non-eligible work, an unreadable decision, and the fallback on and off. It
 also fails when a required check of the repository's rulesets runs on
-anything but one GitHub-hosted image label. It fails too when a required
-check needs other jobs but does not run always, or does not read the result
-of each of them.
+anything but one GitHub-hosted image label, or continues on error. When a
+required check needs other jobs, it also fails unless the check's condition
+and result step have the form above.
 
 ## 📚 GitHub behaviour this design relies on
 

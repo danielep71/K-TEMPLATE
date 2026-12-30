@@ -26,7 +26,9 @@ from test_workflow_controls import load_text, workflows  # noqa: E402
 
 GUIDE = ROOT / "docs/repo_governance/RUNNERS.md"
 SETTINGS = ROOT / "docs/setup/repository-settings.json"
-ALWAYS = re.compile(r"\balways\(\)|!\s*cancelled\(\)")
+ALWAYS = re.compile(r"^(?:\$\{\{\s*)?(?:always\(\)|!\s*cancelled\(\))(?:\s*\}\})?$")
+RESULTS_EXPRESSION = "${{ join(needs.*.result, ' ') }}"
+RESULTS_COMMAND = 'for result in $RESULTS; do test "$result" = success; done'
 
 
 def required_contexts(settings: Any) -> set[str]:
@@ -48,10 +50,21 @@ def required_contexts(settings: Any) -> set[str]:
     return found
 
 
-def reads_result(job: Any, need: str) -> bool:
-    """True when a job's steps read the result of a job it needs."""
-    text = json.dumps(job.get("steps") or [])
-    return bool(re.search(rf"needs\.(?:{re.escape(need)}|\*)\.result\b", text))
+def compact(text: Any) -> str:
+    return " ".join(str(text).split())
+
+
+def enforces_results(job: Any) -> bool:
+    """True when a job has the result step of the guide: it reads every
+    needed job's result and fails unless each is success."""
+    for step in job.get("steps") or []:
+        env = step.get("env") or {}
+        if (compact(env.get("RESULTS")) == RESULTS_EXPRESSION
+                and compact(step.get("run")) == RESULTS_COMMAND
+                and "if" not in step and not step.get("continue-on-error")
+                and step.get("shell") in (None, "bash")):
+            return True
+    return False
 
 
 def required_check_problems(documents: dict[str, Any], contexts: set[str]) -> list[str]:
@@ -60,9 +73,9 @@ def required_check_problems(documents: dict[str, Any], contexts: set[str]) -> li
 
     A required job runs on one GitHub-hosted image label. A skipped job
     reports success and satisfies a required check, and GitHub skips a job
-    when a job it needs fails. So a required job that needs other jobs must
-    run always and read the result of each, as the result job of a routed
-    workload does."""
+    when a job it needs fails. So a required job that needs other jobs is the
+    result job of the guide: it runs always, tolerates no failure, and its
+    result step fails unless every needed job succeeded."""
     problems = []
     matched: set[str] = set()
     for workflow, document in sorted(documents.items()):
@@ -79,11 +92,17 @@ def required_check_problems(documents: dict[str, Any], contexts: set[str]) -> li
                                 "self-hosted runner")
             needs = job.get("needs") or []
             needs = [needs] if isinstance(needs, str) else needs
-            if needs and not ALWAYS.search(str(job.get("if") or "")):
-                problems.append(f"{where} needs {needs} without running always: a failed "
-                                "job it needs skips it, and a skipped check passes")
-            problems += [f"{where} does not read the result of {need!r}"
-                         for need in needs if not reads_result(job, need)]
+            if job.get("continue-on-error"):
+                problems.append(f"{where} continues on error, so it never fails")
+            if not needs:
+                continue
+            if not ALWAYS.match(compact(job.get("if") or "")):
+                problems.append(f"{where} needs {needs} but its condition is not always() "
+                                "or !cancelled(): a failed job it needs skips it, and a "
+                                "skipped check passes")
+            if not enforces_results(job):
+                problems.append(f"{where} has no result step that fails unless every job "
+                                "it needs succeeded")
     problems += [f"required check {context!r} has no job" for context in sorted(contexts - matched)]
     return problems
 
@@ -256,9 +275,8 @@ jobs:
     runs-on: ubuntu-slim
     steps:
       - env:
-          DECISION: ${{ needs.decide.result }}
-          CHECKS: ${{ needs.checks.result }}
-        run: test "$DECISION" = success && test "$CHECKS" = success
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: for result in $RESULTS; do test "$result" = success; done
 """
 
 
@@ -277,10 +295,8 @@ class RequiredCheckTests(unittest.TestCase):
         self.assertEqual(self.problems(REQUIRED_FIXTURE), [])
         self.assertEqual(self.problems(REQUIRED_FIXTURE.replace("if: always()", "if: ${{ !cancelled() }}")),
                          [])
-        aggregate = REQUIRED_FIXTURE.replace(
-            "DECISION: ${{ needs.decide.result }}\n          CHECKS: ${{ needs.checks.result }}",
-            "RESULTS: ${{ join(needs.*.result, ' ') }}")
-        self.assertEqual(self.problems(aggregate), [])
+        self.assertEqual(self.problems(REQUIRED_FIXTURE.replace("if: always()",
+                                                                "if: ${{ always() }}")), [])
         plain = "on: pull_request\njobs:\n  check:\n    name: Repository integrity\n" \
                 "    runs-on: ubuntu-24.04\n    steps:\n      - run: echo\n"
         self.assertEqual(self.problems(plain), [])
@@ -302,8 +318,21 @@ class RequiredCheckTests(unittest.TestCase):
                 "if: always()\n    runs-on: ${{ vars.RUNNER }}"),
             "no always": REQUIRED_FIXTURE.replace("    if: always()\n", ""),
             "success only": REQUIRED_FIXTURE.replace("if: always()", "if: success()"),
-            "result of the work job not read": REQUIRED_FIXTURE.replace(
-                "          CHECKS: ${{ needs.checks.result }}\n", ""),
+            "always gated on success": REQUIRED_FIXTURE.replace(
+                "if: always()", "if: ${{ always() && needs.checks.result == 'success' }}"),
+            "logging only": REQUIRED_FIXTURE.replace(
+                'run: for result in $RESULTS; do test "$result" = success; done',
+                'run: echo "$RESULTS"'),
+            "one result only": REQUIRED_FIXTURE.replace(
+                "join(needs.*.result, ' ')", "needs.checks.result"),
+            "result step skipped": REQUIRED_FIXTURE.replace(
+                "      - env:\n", "      - if: false\n        env:\n"),
+            "result step tolerates failure": REQUIRED_FIXTURE.replace(
+                "      - env:\n", "      - continue-on-error: true\n        env:\n"),
+            "result step in another shell": REQUIRED_FIXTURE.replace(
+                "      - env:\n", "      - shell: pwsh\n        env:\n"),
+            "job tolerates failure": REQUIRED_FIXTURE.replace(
+                "    if: always()\n", "    if: always()\n    continue-on-error: true\n"),
         }
         for name, text in cases.items():
             with self.subTest(name=name):
