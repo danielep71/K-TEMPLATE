@@ -65,6 +65,16 @@ Use only the categories an entry needs.
 
 ### Added
 
+- The [repository setup](docs/setup/REPOSITORY_SETUP.md#-adopt-later-template-changes)
+  guide explains how a repository created from an earlier template commit
+  adopts later template changes, such as the runner classes, triggers and
+  concurrency rules and the private profile. The template's changes come as
+  a three-way diff from the template commit the repository came from, so the
+  project's own changes stay and a line both changed is a conflict, never an
+  overwrite. It then measures the result with `tools/ci_usage.py`. A test of
+  the initializer checks that every workflow and CI tool reaches an
+  initialized copy byte for byte; the only exception is the traffic workflow,
+  which `--remove-traffic` deletes.
 - [Moving to private](docs/repo_governance/PRIVATE_MIGRATION.md), the
   playbook to make a repository created from the template private and to
   turn it back. It covers:
