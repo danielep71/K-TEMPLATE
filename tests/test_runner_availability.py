@@ -26,10 +26,7 @@ from test_workflow_controls import load_text, workflows  # noqa: E402
 
 GUIDE = ROOT / "docs/repo_governance/RUNNERS.md"
 SETTINGS = ROOT / "docs/setup/repository-settings.json"
-NEEDS_OUTPUT = re.compile(
-    r"^\$\{\{\s*(?:fromjson\(\s*)?needs\.([\w-]+)\.outputs\.([\w-]+)\s*\)?\s*\}\}$",
-    re.IGNORECASE)
-STEP_RUNNER = re.compile(r"^\$\{\{\s*steps\.([\w-]+)\.outputs\.runner\s*\}\}$")
+ALWAYS = re.compile(r"\balways\(\)|!\s*cancelled\(\)")
 
 
 def required_contexts(settings: Any) -> set[str]:
@@ -51,27 +48,21 @@ def required_contexts(settings: Any) -> set[str]:
     return found
 
 
-def decided_as_required(job: Any, output: str) -> bool:
-    """True when a job's output is the runner of a step that runs
-    tools/runner_decision.py with --required true."""
-    mapping = STEP_RUNNER.match(str((job.get("outputs") or {}).get(output) or ""))
-    if not mapping:
-        return False
-    for step in job.get("steps") or []:
-        command = str(step.get("run") or "")
-        if (step.get("id") == mapping.group(1) and "tools/runner_decision.py" in command
-                and re.search(r"--required\s+true\b", command)):
-            return True
-    return False
+def reads_result(job: Any, need: str) -> bool:
+    """True when a job's steps read the result of a job it needs."""
+    text = json.dumps(job.get("steps") or [])
+    return bool(re.search(rf"needs\.(?:{re.escape(need)}|\*)\.result\b", text))
 
 
 def required_check_problems(documents: dict[str, Any], contexts: set[str]) -> list[str]:
-    """Every required check whose job could wait for a self-hosted runner.
+    """Every required check that could wait for a self-hosted runner, or pass
+    without running.
 
-    A required job runs on one GitHub-hosted image label, or takes its runner
-    from an output of a job it needs that maps to the runner output of a step
-    running the decision tool as a required check, which never routes it to a
-    self-hosted runner in the default and HYBRID profiles."""
+    A required job runs on one GitHub-hosted image label. A skipped job
+    reports success and satisfies a required check, and GitHub skips a job
+    when a job it needs fails. So a required job that needs other jobs must
+    run always and read the result of each, as the result job of a routed
+    workload does."""
     problems = []
     matched: set[str] = set()
     for workflow, document in sorted(documents.items()):
@@ -81,18 +72,18 @@ def required_check_problems(documents: dict[str, Any], contexts: set[str]) -> li
             if name not in contexts and job_id not in contexts:
                 continue
             matched.add(name if name in contexts else job_id)
+            where = f"{workflow}: required check {name!r}"
             runs_on = job.get("runs-on")
-            if isinstance(runs_on, str) and runs_on.lower() in GITHUB_HOSTED:
-                continue
-            route = NEEDS_OUTPUT.match(runs_on) if isinstance(runs_on, str) else None
+            if not (isinstance(runs_on, str) and runs_on.lower() in GITHUB_HOSTED):
+                problems.append(f"{where} runs on {runs_on!r}, which can wait for a "
+                                "self-hosted runner")
             needs = job.get("needs") or []
             needs = [needs] if isinstance(needs, str) else needs
-            decider = jobs.get(route.group(1)) if route else None
-            if (route and route.group(1) in needs and decider
-                    and decided_as_required(decider, route.group(2))):
-                continue
-            problems.append(f"{workflow}: required check {name!r} runs on {runs_on!r}, which "
-                            "can wait for a self-hosted runner")
+            if needs and not ALWAYS.search(str(job.get("if") or "")):
+                problems.append(f"{where} needs {needs} without running always: a failed "
+                                "job it needs skips it, and a skipped check passes")
+            problems += [f"{where} does not read the result of {need!r}"
+                         for need in needs if not reads_result(job, need)]
     problems += [f"required check {context!r} has no job" for context in sorted(contexts - matched)]
     return problems
 
@@ -249,60 +240,70 @@ jobs:
     runs-on: ubuntu-slim
     outputs:
       runner: ${{ steps.decision.outputs.runner }}
-      other: '["self-hosted", "linux"]'
     steps:
       - id: decision
-        run: python tools/runner_decision.py --job "Repository integrity" --workload B --eligible true --trusted true --required true
-      - id: elsewhere
-        run: echo "runner=[]" >> "$GITHUB_OUTPUT"
-  check:
-    name: Repository integrity
+        run: python tools/runner_decision.py --job "Integrity checks" --workload B --eligible true --trusted true --required true
+  checks:
+    name: Integrity checks
     needs: decide
     runs-on: ${{ fromJSON(needs.decide.outputs.runner) }}
     steps:
       - run: echo
+  result:
+    name: Repository integrity
+    needs: [decide, checks]
+    if: always()
+    runs-on: ubuntu-slim
+    steps:
+      - env:
+          DECISION: ${{ needs.decide.result }}
+          CHECKS: ${{ needs.checks.result }}
+        run: test "$DECISION" = success && test "$CHECKS" = success
 """
 
 
 class RequiredCheckTests(unittest.TestCase):
     def problems(self, text: str) -> list[str]:
-        return required_check_problems({"ci.yml": load_text(text)}, {"Repository integrity"})  # type: ignore[no-untyped-call]
+        document = load_text(text)  # type: ignore[no-untyped-call]
+        return required_check_problems({"ci.yml": document}, {"Repository integrity"})
 
-    def test_no_required_check_of_this_repository_can_wait_for_a_self_hosted_runner(
-            self) -> None:
+    def test_no_required_check_of_this_repository_can_wait_or_pass_unrun(self) -> None:
         contexts = required_contexts(json.loads(SETTINGS.read_text(encoding="utf-8")))
         self.assertIn("Repository integrity", contexts)
-        self.assertEqual(required_check_problems(workflows(), contexts), [])  # type: ignore[no-untyped-call]
+        documents = workflows()  # type: ignore[no-untyped-call]
+        self.assertEqual(required_check_problems(documents, contexts), [])
 
-    def test_a_required_check_on_a_hosted_label_or_a_required_decision_passes(self) -> None:
+    def test_a_hosted_required_check_or_a_result_job_passes(self) -> None:
         self.assertEqual(self.problems(REQUIRED_FIXTURE), [])
-        literal = REQUIRED_FIXTURE.replace("${{ fromJSON(needs.decide.outputs.runner) }}",
-                                           "ubuntu-24.04")
-        self.assertEqual(self.problems(literal), [])
+        self.assertEqual(self.problems(REQUIRED_FIXTURE.replace("if: always()", "if: ${{ !cancelled() }}")),
+                         [])
+        aggregate = REQUIRED_FIXTURE.replace(
+            "DECISION: ${{ needs.decide.result }}\n          CHECKS: ${{ needs.checks.result }}",
+            "RESULTS: ${{ join(needs.*.result, ' ') }}")
+        self.assertEqual(self.problems(aggregate), [])
+        plain = "on: pull_request\njobs:\n  check:\n    name: Repository integrity\n" \
+                "    runs-on: ubuntu-24.04\n    steps:\n      - run: echo\n"
+        self.assertEqual(self.problems(plain), [])
 
-    def test_a_required_check_that_could_wait_for_a_self_hosted_runner_fails(self) -> None:
+    def test_a_required_check_that_could_wait_or_pass_unrun_fails(self) -> None:
+        routed = REQUIRED_FIXTURE.replace("name: Integrity checks", "name: Repository integrity",
+                                          1).replace("name: Repository integrity\n    needs: "
+                                                     "[decide, checks]", "name: Result\n    "
+                                                     "needs: [decide, checks]")
         cases = {
+            "routed through the decision": routed,
             "self-hosted label": REQUIRED_FIXTURE.replace(
-                "${{ fromJSON(needs.decide.outputs.runner) }}", "[self-hosted, linux]"),
+                "if: always()\n    runs-on: ubuntu-slim",
+                "if: always()\n    runs-on: [self-hosted, linux]"),
             "custom label": REQUIRED_FIXTURE.replace(
-                "${{ fromJSON(needs.decide.outputs.runner) }}", "ubuntu-excel"),
+                "if: always()\n    runs-on: ubuntu-slim", "if: always()\n    runs-on: ubuntu-excel"),
             "variable": REQUIRED_FIXTURE.replace(
-                "${{ fromJSON(needs.decide.outputs.runner) }}", "${{ vars.RUNNER }}"),
-            "decision not as a required check": REQUIRED_FIXTURE.replace(
-                "--required true", "--required false"),
-            "decision job not needed": REQUIRED_FIXTURE.replace("    needs: decide\n", ""),
-            "output of another job": REQUIRED_FIXTURE.replace(
-                "needs.decide.outputs", "needs.other.outputs"),
-            "no decision tool": REQUIRED_FIXTURE.replace("tools/runner_decision.py",
-                                                         "tools/other.py"),
-            "literal output of the decision job": REQUIRED_FIXTURE.replace(
-                "needs.decide.outputs.runner", "needs.decide.outputs.other"),
-            "output of another step": REQUIRED_FIXTURE.replace(
-                "steps.decision.outputs.runner", "steps.elsewhere.outputs.runner"),
-            "another output of the decision step": REQUIRED_FIXTURE.replace(
-                "steps.decision.outputs.runner", "steps.decision.outputs.class"),
-            "undeclared output": REQUIRED_FIXTURE.replace(
-                "needs.decide.outputs.runner", "needs.decide.outputs.missing"),
+                "if: always()\n    runs-on: ubuntu-slim",
+                "if: always()\n    runs-on: ${{ vars.RUNNER }}"),
+            "no always": REQUIRED_FIXTURE.replace("    if: always()\n", ""),
+            "success only": REQUIRED_FIXTURE.replace("if: always()", "if: success()"),
+            "result of the work job not read": REQUIRED_FIXTURE.replace(
+                "          CHECKS: ${{ needs.checks.result }}\n", ""),
         }
         for name, text in cases.items():
             with self.subTest(name=name):
@@ -326,6 +327,14 @@ class GuideTests(unittest.TestCase):
         self.assertIn("tools/runner_decision.py", section)
         self.assertIn("tests/test_runner_availability.py", section)
         self.assertIn("### Manual recovery", section)
+
+    def test_the_result_job_of_the_guide_passes_the_required_check_rule(self) -> None:
+        text = GUIDE.read_text(encoding="utf-8")
+        snippet = re.search(r"```yaml\n(result:\n.*?)```", text, re.S)
+        assert snippet is not None
+        document = {"jobs": load_text(snippet.group(1))}  # type: ignore[no-untyped-call]
+        self.assertEqual(required_check_problems({"guide": document},
+                                                 {"Repository integrity"}), [])
 
 
 if __name__ == "__main__":

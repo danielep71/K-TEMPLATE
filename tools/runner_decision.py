@@ -19,7 +19,9 @@ fallback (docs/repo_governance/RUNNERS.md, "Availability and recovery"):
 The job token cannot read a repository's runners (HTTP 403, recorded in the
 guide), so in a real run the runner state is "unknown". Every path writes one
 summary line with the class chosen and the reason, and a path that cannot run
-fails: it never reports success without running.
+fails. GitHub then skips the work job, and a skipped job reports success, so
+the work job never carries a required check's name: a GitHub-hosted result
+job that runs always and fails unless both jobs succeeded carries it.
 """
 
 from __future__ import annotations

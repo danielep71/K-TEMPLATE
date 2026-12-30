@@ -287,11 +287,32 @@ decision per run means no workload runs twice. It decides in this order:
 8. Otherwise the work waits for its self-hosted runner.
 
 Every path writes one line to the job summary with the class chosen and the
-reason. A path that does not run fails the decision job, so the work job
-never starts and never reports success. A fallback names the class D minutes
+reason. A path that does not run fails the decision job, and GitHub then
+skips the work job. A fallback names the class D minutes
 it adds, which **Actions usage** counts in the GitHub-hosted classes. A job
 routed this way takes its runner from a step output, so it needs an entry in
 the [exceptions](#exceptions) of the security test, with the reason.
+
+GitHub reports a skipped job as successful, and a skipped job satisfies a
+required check. So the routed work job never carries a required check's
+name. The required check is a result job instead:
+
+- it runs on a GitHub-hosted label;
+- it needs the decision job and the work job;
+- it runs with `if: always()`;
+- it fails unless the result of each job it needs is `success`.
+
+```yaml
+result:
+  name: Repository integrity
+  needs: [decide, checks]
+  if: always()
+  runs-on: ubuntu-slim
+  steps:
+    - env:
+        RESULTS: ${{ join(needs.*.result, ' ') }}
+      run: for result in $RESULTS; do test "$result" = success; done
+```
 
 ### Cases
 
@@ -325,9 +346,9 @@ When a self-hosted runner is down and work waits for it:
 simulated runner state: online, offline, busy and unknown, eligible and
 non-eligible work, an unreadable decision, and the fallback on and off. It
 also fails when a required check of the repository's rulesets runs on
-anything but one GitHub-hosted image label, unless it takes its runner from
-an output of a job it needs, and that output maps to the `runner` output of
-the step that runs the decision as a required check.
+anything but one GitHub-hosted image label. It fails too when a required
+check needs other jobs but does not run always, or does not read the result
+of each of them.
 
 ## 📚 GitHub behaviour this design relies on
 
