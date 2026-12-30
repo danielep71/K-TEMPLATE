@@ -59,7 +59,8 @@ FORMS = [f"{initialize.ISSUE_FORMS}/{name}" for name in sorted(check_issues.FORM
 # which reach a copy as they are: the initializer adapts none of them, and
 # --remove-traffic only deletes the traffic workflow.
 CI_TOOLS = ("tools/ci_usage.py", "tools/ci_portfolio.py", "tools/ci_prices.json",
-            "tools/codeql_languages.py", "tools/run_tests.py", "tools/runner_decision.py")
+            "tools/codeql_languages.py", "tools/run_tests.py", "tools/runner_decision.py",
+            "tools/runner_routing.py", ".github/runner-classes.json")
 CI_GUIDES = ("docs/repo_governance/CI_USAGE.md", "docs/repo_governance/RUNNERS.md",
              "docs/repo_governance/PRIVATE_REPOSITORIES.md",
              "docs/repo_governance/PRIVATE_MIGRATION.md")
