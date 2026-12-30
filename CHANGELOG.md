@@ -315,6 +315,14 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- The [Actions usage](docs/repo_governance/CI_USAGE.md#-caches-and-artifact-retention)
+  guide records why no workflow uses a dependency cache (a pip cache would
+  save under a second of a Repository integrity run billed one minute either
+  way) and, for every artifact, what it holds, its 30-day retention and where
+  its evidence outlives it. `tests/test_workflow_controls.py` fails when an
+  artifact's retention changes or a new one is added without that record, or
+  when a setup step turns on a dependency cache
+  ([#660](https://github.com/danielep71/K-TEMPLATE/issues/660)).
 - **CodeQL** analyzes a pull request only for the languages whose files it
   changes, as the new `tools/codeql_languages.py` decides from the base
   commit, and lists every language, analyzed or not affected, in the job
