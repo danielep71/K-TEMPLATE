@@ -3,13 +3,13 @@
 This playbook turns a public repository created from the template into a
 private one, checks the result and turns it back if needed. Read it with
 [private repositories](PRIVATE_REPOSITORIES.md), which lists what a private
-repository cannot run. Only the owner changes the visibility; every other step
-only reads, and names who runs it and how its result is checked.
+repository cannot run. I change the visibility and the settings myself, with
+administrator access to the repository; every other step only reads. Each
+step names who runs it and how its result is checked:
 
-**Owner** is the account that owns the repository: only it can change the
-visibility and the settings. **Maintainer** is anyone with read access and an
-authenticated GitHub CLI, who runs the read-only commands. One person can be
-both.
+- **Me:** steps that need administrator access, or my decision.
+- **Read access:** steps that need only read access and an authenticated
+  GitHub CLI; anyone helping with the migration can run them.
 
 ## ⚠️ What cannot be undone
 
@@ -32,10 +32,10 @@ workflows, not these.
 
 | Precondition | Who | How it is checked |
 | --- | --- | --- |
-| The repository has the private profile: [private repositories](PRIVATE_REPOSITORIES.md) exists, and its `PrivateProfileTests` pass | Maintainer | The integrity check of step 1 passes |
-| No release is in progress: no draft release, and no tag waiting for its workflow | Owner | **Releases** shows no draft; the last **Release** run has finished |
-| The owner accepts the losses above and the controls that become `NOT AVAILABLE` | Owner | Recorded in the migration record, with the date |
-| The account can pay what the repository will cost | Owner | Steps 3 and 4 below, against the budget the owner sets |
+| The repository has the private profile: [private repositories](PRIVATE_REPOSITORIES.md) exists, and its `PrivateProfileTests` pass | Read access | The integrity check of step 1 passes |
+| No release is in progress: no draft release, and no tag waiting for its workflow | Me | **Releases** shows no draft; the last **Release** run has finished |
+| I accept the losses above and the controls that become `NOT AVAILABLE` | Me | Recorded in the migration record, with the date |
+| The account can pay what the repository will cost | Me | Steps 3 and 4 below, against the budget I set |
 
 ## 📝 Before the change
 
@@ -44,12 +44,12 @@ record.
 
 | Step | Who | What passes |
 | --- | --- | --- |
-| 1. Repository integrity | Maintainer | `repository: PASS` |
-| 2. Settings baseline | Owner | No drift: the check exits 0 |
-| 3. Usage before | Maintainer | The report covers 14 days. Its billed minutes, halved, are the minutes per week before |
-| 4. Expected cost | Maintainer | Scenarios `2-private` and `3-private-lightweight` give the monthly charge after the included amount |
-| 5. Public-only references | Maintainer | Every match is listed, with what happens to it (next paragraph) |
-| 6. Capabilities | Owner | `CODE_SCANNING` and `RELEASE_ATTESTATIONS` are left unset, unless the product is bought. The expected `NOT AVAILABLE` controls are listed |
+| 1. Repository integrity | Read access | `repository: PASS` |
+| 2. Settings baseline | Me | No drift: the check exits 0 |
+| 3. Usage before | Read access | The report covers 14 days. Its billed minutes, halved, are the minutes per week before |
+| 4. Expected cost | Read access | Scenarios `2-private` and `3-private-lightweight` give the monthly charge after the included amount |
+| 5. Public-only references | Read access | Every match is listed, with what happens to it (next paragraph) |
+| 6. Capabilities | Me | `CODE_SCANNING` and `RELEASE_ATTESTATIONS` stay unset, unless the product is bought. The expected `NOT AVAILABLE` controls are listed |
 
 1. Repository integrity. `--template false` says the repository is not the
    template, so that the template-only check runs too; without it that check
@@ -59,7 +59,7 @@ record.
    python tools/check_repository.py --template false
    ```
 
-2. Settings baseline, with the owner's token, writing a dated record:
+2. Settings baseline, with my administrator token, writing a dated record:
 
    ```sh
    python tools/setup_repository.py --repo OWNER/NAME --check --report test-results/migration/settings-before.md
@@ -103,8 +103,8 @@ record.
 
 ## 🔀 The change
 
-The owner, in **Settings → General → Danger Zone → Change visibility**,
-chooses **Private** and confirms. Then the maintainer checks:
+In **Settings → General → Danger Zone → Change visibility**, I choose
+**Private** and confirm. Then, with read access, check:
 
 ```sh
 gh api repos/OWNER/NAME --jq .visibility
@@ -116,12 +116,12 @@ It prints `private`. Record the date and time of the change.
 
 | Check | Who | What passes |
 | --- | --- | --- |
-| The next pull request | Maintainer | **Repository integrity** reports and passes; the pull request can merge |
-| Code scanning | Maintainer | A manual run of **CodeQL** from **Actions** ends with `NOT AVAILABLE: code scanning (…)` in its summary, and no analysis job runs |
-| Scorecard | Maintainer | A manual run of **Scorecard** on the default branch ends with `NOT AVAILABLE: OpenSSF Scorecard (…)` in its summary |
-| Settings | Owner | The settings check lists private vulnerability reporting, secret scanning and push protection as `not applied (public repositories only)`, not as drift, and exits 0 |
-| Nothing leaves GitHub | Maintainer | The run logs name no host outside GitHub beyond those [private repositories](PRIVATE_REPOSITORIES.md#-what-leaves-github) lists |
-| Usage after | Maintainer | 14 days after the change, the comparison below |
+| The next pull request | Read access | **Repository integrity** reports and passes; the pull request can merge |
+| Code scanning | Read access | A manual run of **CodeQL** from **Actions** ends with `NOT AVAILABLE: code scanning (…)` in its summary, and no analysis job runs |
+| Scorecard | Read access | A manual run of **Scorecard** on the default branch ends with `NOT AVAILABLE: OpenSSF Scorecard (…)` in its summary |
+| Settings | Me | The settings check lists private vulnerability reporting, secret scanning and push protection as `not applied (public repositories only)`, not as drift, and exits 0 |
+| Nothing leaves GitHub | Read access | The run logs name no host outside GitHub beyond those [private repositories](PRIVATE_REPOSITORIES.md#-what-leaves-github) lists |
+| Usage after | Read access | 14 days after the change, the comparison below |
 
 ```sh
 python tools/setup_repository.py --repo OWNER/NAME --check --report test-results/migration/settings-after.md
@@ -133,23 +133,23 @@ GITHUB_TOKEN="$(gh auth token)" python tools/ci_usage.py --repository OWNER/NAME
 
 ## ↩️ Rollback
 
-When a stop criterion of the migration record is met, or the owner decides
-to go back:
+When a stop criterion of the migration record is met, or I decide to go
+back:
 
-1. **Owner:** before publishing anything, review what the private period
+1. **Me:** before publishing anything, I review what the private period
    added: its commits, issues, pull requests and Actions logs all become
-   public. Run the
+   public. I run the
    [distribution review](DISTRIBUTION.md) on that period.
-2. **Owner:** in **Settings → General → Danger Zone → Change visibility**,
+2. **Me:** in **Settings → General → Danger Zone → Change visibility**, I
    choose **Public** and confirm.
-3. **Maintainer:** `gh api repos/OWNER/NAME --jq .visibility` prints
+3. **Read access:** `gh api repos/OWNER/NAME --jq .visibility` prints
    `public`.
-4. **Owner:** run the settings script in preview, then apply the plan it
+4. **Me:** I run the settings script in preview, then apply the plan it
    prints, so that private vulnerability reporting, secret scanning and push
    protection are enabled again
    ([repository setup](../setup/REPOSITORY_SETUP.md)). Its `--check` then
    passes.
-5. **Maintainer:** a manual run of **CodeQL** and of **Scorecard** analyzes
+5. **Read access:** a manual run of **CodeQL** and of **Scorecard** analyzes
    again, and no summary reports `NOT AVAILABLE`. **Repository integrity**
    passes on the default branch.
 
@@ -161,7 +161,7 @@ when it runs.
 Keep the record of a migration in an issue of the repository:
 
 - the dates;
-- the owner's acceptance;
+- my acceptance;
 - the output of each step above;
 - the measurements;
 - the decision.
@@ -179,5 +179,5 @@ For a first migration, a pilot, it also states:
   - a control that did not run has no `NOT AVAILABLE` line, or a summary
     reads as a pass for it;
   - a run sends anything outside GitHub beyond the listed hosts;
-  - the projected monthly charge of the account exceeds the owner's budget;
+  - the projected monthly charge of the account exceeds my budget;
   - a public-only feature turns out to be needed.
