@@ -38,8 +38,10 @@ to anonymous requests; write links to its files as relative links, which the
 offline check covers. A link to a page of the repository's wiki is the
 exception: when the repository's own page answers an anonymous request, so the
 repository is public, the page is requested as its raw Markdown, which answers
-404 when the page does not exist; otherwise wiki links are skipped too. The
-repository is --repository, else GITHUB_REPOSITORY, else the GitHub repository
+404 when the page does not exist; otherwise wiki links are not requested
+either, and each is reported NOT AVAILABLE, in the log and, in a workflow, in
+the job summary. A request sends only the link itself, never repository
+content. The repository is --repository, else GITHUB_REPOSITORY, else the GitHub repository
 of the origin remote, so a local run handles the same links as the workflow.
 
 A 403, 429 or 5xx answer, or no answer at all, is a warning, not an error,
@@ -663,6 +665,10 @@ def own_repository(url: str, repository: str) -> bool:
                for prefix in prefixes)
 
 
+# A link the repository cannot check, never a pass.
+NOT_AVAILABLE = "NOT AVAILABLE"
+
+
 def wiki_page(url: str, repository: str) -> str | None:
     """The raw Markdown URL of a page of this repository's wiki, which answers 404
     when the page does not exist, or None when the URL names no wiki page. The
@@ -734,8 +740,10 @@ def wiki_requests(urls: Iterable[str], repository: str) -> tuple[list[tuple[str,
     if status == "WARN":
         return [], [(url, "WARN", f"{url}: not requested, because {message}")
                     for url, _ in pages]
-    return [], [(url, "SKIP", f"{url}: {home} does not answer anonymous requests ({message}), "
-                 "so its wiki is not checked") for url, _ in pages]
+    # Not a pass: the job summary names the wiki links that were not checked
+    # (docs/repo_governance/PRIVATE_REPOSITORIES.md).
+    return [], [(url, NOT_AVAILABLE, f"{url}: {home} does not answer anonymous requests "
+                 f"({message}), so its wiki is not checked") for url, _ in pages]
 
 
 def external_errors(urls: Iterable[str], repository: str,
@@ -756,11 +764,19 @@ def external_errors(urls: Iterable[str], repository: str,
     with ThreadPoolExecutor(max_workers=3) as pool:
         answers = pool.map(lambda request: check_request(*request), requests)
         results += [(url, *answer) for (url, _), answer in zip(requests, answers, strict=True)]
+    unavailable = []
     for url, result_status, result_message in sorted(results):
         status, message = apply_exception(result_status, result_message, listed.get(url), day)
         print(f"{status}: {message}")
         if status == "ERROR":
             errors.append(message)
+        elif status == NOT_AVAILABLE:
+            unavailable.append(message)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if unavailable and summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.writelines(f"NOT AVAILABLE: wiki link check ({message})\n"
+                              for message in unavailable)
     return errors
 
 

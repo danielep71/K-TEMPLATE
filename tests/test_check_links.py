@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -495,7 +496,8 @@ class WikiTests(unittest.TestCase):
 
     def test_private_or_unreachable_repository_wiki_is_not_requested(self) -> None:
         wiki = "https://github.com/owner/repo/wiki/Page"
-        for answer, line in ((("ERROR", "https://github.com/owner/repo: HTTP 404"), "SKIP: "),
+        for answer, line in ((("ERROR", "https://github.com/owner/repo: HTTP 404"),
+                              "NOT AVAILABLE: "),
                              (("WARN", "https://github.com/owner/repo: unavailable for "
                                        "verification (HTTP 503)"), "WARN: ")):
             with self.subTest(answer=answer):
@@ -504,6 +506,26 @@ class WikiTests(unittest.TestCase):
                 self.assertEqual(errors, [])
                 self.assertEqual(requested, ["https://github.com/owner/repo"])
                 self.assertIn(line + wiki + ":", output)
+
+    def test_an_unchecked_wiki_is_named_in_the_job_summary(self) -> None:
+        wiki = "https://github.com/owner/repo/wiki/Page"
+        with tempfile.TemporaryDirectory() as folder:
+            summary = Path(folder) / "summary.md"
+            for answer, expected in (
+                    (("ERROR", "https://github.com/owner/repo: HTTP 404"),
+                     f"NOT AVAILABLE: wiki link check ({wiki}: https://github.com/owner/repo "
+                     "does not answer anonymous requests (https://github.com/owner/repo: "
+                     "HTTP 404), so its wiki is not checked)\n"),
+                    (("PASS", "https://github.com/owner/repo"), "")):
+                with self.subTest(answer=answer[0]):
+                    summary.write_text("", encoding="utf-8")
+                    results = {"https://github.com/owner/repo": answer,
+                               "https://raw.githubusercontent.com/wiki/owner/repo/Page.md":
+                                   ("PASS", "raw")}
+                    with unittest.mock.patch.dict(os.environ,
+                                                  {"GITHUB_STEP_SUMMARY": str(summary)}):
+                        self.run_external(results, [wiki])
+                    self.assertEqual(summary.read_text(encoding="utf-8"), expected)
 
     def test_repository_is_not_requested_without_wiki_links(self) -> None:
         errors, requested, _ = self.run_external(
