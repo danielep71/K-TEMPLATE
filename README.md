@@ -141,6 +141,8 @@ GitHub copies files from a template, not its settings. In order:
 
 The [settings reference](docs/repo_governance/SETTINGS.md) and its
 [JSON configuration](docs/setup/repository-settings.json) describe the baseline.
+A repository created from the template can later be made private with the
+[migration playbook](docs/repo_governance/PRIVATE_MIGRATION.md).
 <!-- template-only:replacement
 ## 📍 Find your way
 

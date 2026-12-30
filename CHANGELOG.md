@@ -65,6 +65,15 @@ Use only the categories an entry needs.
 
 ### Added
 
+- [Moving to private](docs/repo_governance/PRIVATE_MIGRATION.md), the
+  playbook to make a repository created from the template private and to
+  turn it back. It covers:
+  - what cannot be undone;
+  - the checks before and after the change, each with who runs it and what
+    passes;
+  - the rollback;
+  - the migration record, with the measurements and stop criteria of a pilot
+    ([#661](https://github.com/danielep71/K-TEMPLATE/issues/661)).
 - The [runner architecture](docs/repo_governance/RUNNERS.md#availability-and-recovery)
   sets what happens when a self-hosted runner is busy, offline, misconfigured
   or fails, with the manual recovery. A run showed that the job token cannot
