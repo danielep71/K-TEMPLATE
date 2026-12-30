@@ -65,6 +65,18 @@ Use only the categories an entry needs.
 
 ### Added
 
+- The [repository setup](docs/setup/REPOSITORY_SETUP.md#-adopt-later-template-changes)
+  guide explains how a repository created from an earlier template commit
+  adopts later template changes, such as the runner classes, triggers and
+  concurrency rules and the private profile. The template's changes come as
+  a three-way diff from the template commit the repository came from, so the
+  project's own changes stay and a line both changed is a conflict, never an
+  overwrite. It then measures the result with `tools/ci_usage.py`. A test of
+  the initializer checks that every workflow and CI tool, the runner profile
+  `.github/runner-classes.json` included, reaches an initialized copy byte for
+  byte; the only exception is the traffic workflow, which `--remove-traffic`
+  deletes. A new repository has no `CI_RUNNER_PROFILE` variable, so it starts
+  with the `GITHUB_HOSTED` profile.
 - The repository variable `CI_RUNNER_PROFILE` selects the
   [execution profile](docs/repo_governance/RUNNERS.md#setting-the-profile).
   Unset, every job runs where it ran before. The reviewed allowlist
