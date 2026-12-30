@@ -26,8 +26,10 @@ from test_workflow_controls import load_text, workflows  # noqa: E402
 
 GUIDE = ROOT / "docs/repo_governance/RUNNERS.md"
 SETTINGS = ROOT / "docs/setup/repository-settings.json"
-NEEDS_OUTPUT = re.compile(r"^\$\{\{\s*(?:fromjson\(\s*)?needs\.([\w-]+)\.outputs\.[\w-]+\s*\)?\s*\}\}$",
-                          re.IGNORECASE)
+NEEDS_OUTPUT = re.compile(
+    r"^\$\{\{\s*(?:fromjson\(\s*)?needs\.([\w-]+)\.outputs\.([\w-]+)\s*\)?\s*\}\}$",
+    re.IGNORECASE)
+STEP_RUNNER = re.compile(r"^\$\{\{\s*steps\.([\w-]+)\.outputs\.runner\s*\}\}$")
 
 
 def required_contexts(settings: Any) -> set[str]:
@@ -49,11 +51,16 @@ def required_contexts(settings: Any) -> set[str]:
     return found
 
 
-def decided_as_required(job: Any) -> bool:
-    """True when a job runs tools/runner_decision.py with --required true."""
+def decided_as_required(job: Any, output: str) -> bool:
+    """True when a job's output is the runner of a step that runs
+    tools/runner_decision.py with --required true."""
+    mapping = STEP_RUNNER.match(str((job.get("outputs") or {}).get(output) or ""))
+    if not mapping:
+        return False
     for step in job.get("steps") or []:
         command = str(step.get("run") or "")
-        if "tools/runner_decision.py" in command and re.search(r"--required\s+true\b", command):
+        if (step.get("id") == mapping.group(1) and "tools/runner_decision.py" in command
+                and re.search(r"--required\s+true\b", command)):
             return True
     return False
 
@@ -62,8 +69,9 @@ def required_check_problems(documents: dict[str, Any], contexts: set[str]) -> li
     """Every required check whose job could wait for a self-hosted runner.
 
     A required job runs on one GitHub-hosted image label, or takes its runner
-    from a job that runs the decision tool as a required check, which never
-    routes it to a self-hosted runner in the default and HYBRID profiles."""
+    from an output of a job it needs that maps to the runner output of a step
+    running the decision tool as a required check, which never routes it to a
+    self-hosted runner in the default and HYBRID profiles."""
     problems = []
     matched: set[str] = set()
     for workflow, document in sorted(documents.items()):
@@ -80,7 +88,8 @@ def required_check_problems(documents: dict[str, Any], contexts: set[str]) -> li
             needs = job.get("needs") or []
             needs = [needs] if isinstance(needs, str) else needs
             decider = jobs.get(route.group(1)) if route else None
-            if route and route.group(1) in needs and decider and decided_as_required(decider):
+            if (route and route.group(1) in needs and decider
+                    and decided_as_required(decider, route.group(2))):
                 continue
             problems.append(f"{workflow}: required check {name!r} runs on {runs_on!r}, which "
                             "can wait for a self-hosted runner")
@@ -238,8 +247,14 @@ permissions: {}
 jobs:
   decide:
     runs-on: ubuntu-slim
+    outputs:
+      runner: ${{ steps.decision.outputs.runner }}
+      other: '["self-hosted", "linux"]'
     steps:
-      - run: python tools/runner_decision.py --job "Repository integrity" --workload B --eligible true --trusted true --required true
+      - id: decision
+        run: python tools/runner_decision.py --job "Repository integrity" --workload B --eligible true --trusted true --required true
+      - id: elsewhere
+        run: echo "runner=[]" >> "$GITHUB_OUTPUT"
   check:
     name: Repository integrity
     needs: decide
@@ -280,6 +295,14 @@ class RequiredCheckTests(unittest.TestCase):
                 "needs.decide.outputs", "needs.other.outputs"),
             "no decision tool": REQUIRED_FIXTURE.replace("tools/runner_decision.py",
                                                          "tools/other.py"),
+            "literal output of the decision job": REQUIRED_FIXTURE.replace(
+                "needs.decide.outputs.runner", "needs.decide.outputs.other"),
+            "output of another step": REQUIRED_FIXTURE.replace(
+                "steps.decision.outputs.runner", "steps.elsewhere.outputs.runner"),
+            "another output of the decision step": REQUIRED_FIXTURE.replace(
+                "steps.decision.outputs.runner", "steps.decision.outputs.class"),
+            "undeclared output": REQUIRED_FIXTURE.replace(
+                "needs.decide.outputs.runner", "needs.decide.outputs.missing"),
         }
         for name, text in cases.items():
             with self.subTest(name=name):

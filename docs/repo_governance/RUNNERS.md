@@ -326,7 +326,8 @@ simulated runner state: online, offline, busy and unknown, eligible and
 non-eligible work, an unreadable decision, and the fallback on and off. It
 also fails when a required check of the repository's rulesets runs on
 anything but one GitHub-hosted image label, unless it takes its runner from
-a decision made as a required check.
+an output of a job it needs, and that output maps to the `runner` output of
+the step that runs the decision as a required check.
 
 ## 📚 GitHub behaviour this design relies on
 
