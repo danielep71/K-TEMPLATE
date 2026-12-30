@@ -36,10 +36,21 @@ show a change, compare a new report with an earlier `report.json`:
 python tools/ci_usage.py --input test-results/ci-usage/export.json --compare before/report.json
 ```
 
-The comparison lists, per workflow, the billed minutes, runs and cancelled
-minutes before and after, and the billed minutes per day, so that windows of
-different lengths can be compared. Activity differs between windows: compare
-windows of similar length and work, and say how they differ.
+The comparison lists the total first, then each workflow: the billed
+minutes, list cost, runs and cancelled minutes before and after. It
+normalises them for activity, so that windows of different length and work
+can be compared:
+
+- **Per day:** for every workflow, scheduled and issue workflows included.
+- **Per pull request:** for the workflows that pull requests start. The report
+  counts a window's pull requests as the distinct head branches of its
+  `pull_request` and `pull_request_target` runs, and the comparison names
+  both windows with their days and pull requests.
+
+The cost and cancelled minutes also show their relative change. A report
+made before pull requests were counted has no figure per pull request: make
+it again from its export with `--input`. Activity still differs in kind
+between windows, so say how they differ.
 
 A long window means one request per run for its jobs; `--workers` sets how
 many run in parallel (default 4). The runs endpoint returns at most 1,000
