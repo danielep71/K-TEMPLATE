@@ -379,6 +379,16 @@ Use only the categories an entry needs.
 
 ### Changed
 
+- `tools/ci_usage.py --compare` normalises for activity
+  ([Actions usage](docs/repo_governance/CI_USAGE.md)):
+  - The report counts a window's pull requests: the distinct head branches of
+    its `pull_request` and `pull_request_target` runs.
+  - The comparison names both windows with their days and pull requests, and
+    lists the total first, then each workflow, per day and per pull request.
+    It shows the list cost and the relative change of the cost and of the
+    cancelled minutes.
+  - A report made before pull requests were counted shows no figure per pull
+    request; make it again from its export with `--input`.
 - A private repository reports each security control it cannot run as
   `NOT AVAILABLE`, with its reason, in the job summary, never as a pass:
   code scanning, OpenSSF Scorecard, the build provenance attestation and the

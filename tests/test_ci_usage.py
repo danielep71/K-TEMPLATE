@@ -307,6 +307,66 @@ class ReportTests(unittest.TestCase):
         self.assertEqual((rows["b.yml"]["billed_before"], rows["b.yml"]["billed_after"]), (1, 0))
 
 
+def on_branch(item: dict[str, Any], branch: str | None) -> dict[str, Any]:
+    return dict(item, head_branch=branch)
+
+
+class ActivityTests(unittest.TestCase):
+    def test_pull_requests_are_distinct_branches_of_pull_request_events(self) -> None:
+        runs = [on_branch(run(1, "a.yml", job(60)), "feat/one"),
+                on_branch(run(2, "b.yml", job(60)), "feat/one"),
+                on_branch(run(3, "a.yml", job(60), event="pull_request_target"), "fix/two"),
+                # Negative controls: a push, an issue event and a missing branch.
+                on_branch(run(4, "a.yml", job(60), event="push"), "main"),
+                on_branch(run(5, "c.yml", job(60), event="issues"), "main"),
+                on_branch(run(6, "a.yml", job(60)), None)]
+        self.assertEqual(ci_usage.pull_requests(runs), 2)
+        self.assertEqual(ci_usage.report(export(*runs), PRICES)["activity"],
+                         {"pull_requests": 2})
+
+    def test_comparison_per_pull_request_with_a_total_first(self) -> None:
+        # Before: two pull requests over 10 days, 4 billed minutes and 1 cancelled.
+        before = ci_usage.report(export(
+            on_branch(run(1, "a.yml", job(180)), "feat/one"),
+            on_branch(run(2, "a.yml", job(30, conclusion="cancelled")), "feat/two")), PRICES)
+        # After: four pull requests over 5 days, 4 billed minutes, none cancelled.
+        after = ci_usage.report(dict(export(*(on_branch(run(10 + n, "a.yml", job(30)),
+                                                        f"feat/{n}") for n in range(4))),
+                                     until="2026-12-05"), PRICES)
+        total, *rows = ci_usage.compare(before, after)
+        self.assertEqual(total["workflow"], "total")
+        self.assertEqual([row["workflow"] for row in rows], ["a.yml"])
+        self.assertEqual((total["per_pr_before"], total["per_pr_after"]), (2.0, 1.0))
+        self.assertEqual((total["per_day_before"], total["per_day_after"]), (0.4, 0.8))
+        # The same minutes cost the same; per day they double, per pull request they halve.
+        self.assertEqual(total["cost_per_day_change"], 1.0)
+        self.assertEqual(total["cost_per_pr_change"], -0.5)
+        self.assertEqual(total["cancelled_per_day_change"], -1.0)
+        self.assertEqual(rows[0]["cost_per_pr_change"], -0.5)
+        # A cost that rounds to zero at four decimals per pull request still counts.
+        small = ci_usage.compare(dict(before, totals=dict(before["totals"], list_cost=0.01),
+                                      activity={"pull_requests": 255}), after)[0]
+        self.assertEqual(small["cost_per_pr_before"], 3.9e-05)
+
+    def test_a_report_without_activity_has_no_figure_per_pull_request(self) -> None:
+        after = ci_usage.report(export(on_branch(run(1, "a.yml", job(60)), "feat/one")), PRICES)
+        before = {key: value for key, value in after.items() if key != "activity"}
+        total = ci_usage.compare(before, after)[0]
+        self.assertIsNone(total["per_pr_before"])
+        self.assertIsNone(total["cost_per_pr_change"])
+        self.assertEqual(total["cost_per_day_change"], 0.0)
+        result = dict(after, compared_with=ci_usage.window(before))
+        text = ci_usage.markdown(result, ci_usage.compare(before, after))
+        self.assertIn("Normalised for activity", text)
+        self.assertIn("(10 days, pull requests not counted)", text)
+        self.assertIn("| **Total** | 1 | 1 | 0.1 | 0.1 | — | 1.00 |", text)
+
+    def test_no_change_is_shown_when_before_is_zero(self) -> None:
+        self.assertIsNone(ci_usage.change(0, 5))
+        self.assertIsNone(ci_usage.change(None, 5))
+        self.assertEqual(ci_usage.change(4, 3), -0.25)
+
+
 class ReadTests(unittest.TestCase):
     def test_collect_reads_every_page(self) -> None:
         runs = api_runs(250)
@@ -415,6 +475,10 @@ class CommandTests(unittest.TestCase):
                                           "--compare", str(out / "report.json"))
             self.assertEqual(code, 0)
             self.assertIn("## Change", text)
+            self.assertIn("Before: 2026-12-01 to 2026-12-10 (10 days, 1 pull request)", text)
+            compared = json.loads((out / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(compared["compared_with"]["days"], 10)
+            self.assertEqual(compared["comparison"][0]["workflow"], "total")
 
     def test_live_read_requires_a_token(self) -> None:
         with unittest.mock.patch.dict("os.environ", {"GITHUB_TOKEN": ""}):
