@@ -77,6 +77,18 @@ Use only the categories an entry needs.
   byte; the only exception is the traffic workflow, which `--remove-traffic`
   deletes. A new repository has no `CI_RUNNER_PROFILE` variable, so it starts
   with the `GITHUB_HOSTED` profile.
+- The [self-hosted runner deployment](docs/setup/SELF_HOSTED_RUNNERS.md)
+  guide compares five ways to run classes B and C on one Windows 11 computer,
+  on every criterion, with a source for each GitHub and Microsoft fact. It
+  recommends:
+  - class C: a native Windows runner, signed in under an account of its own;
+  - class B: no runner while the repositories are public, and a Hyper-V
+    virtual machine for a private one.
+
+  It marks each step that needs administrator rights, and covers
+  maintenance, monitoring by hand and recovery, including the return to
+  `GITHUB_HOSTED`
+  ([#673](https://github.com/danielep71/K-TEMPLATE/issues/673)).
 - [Excel on a self-hosted runner](docs/repo_governance/RUNNERS.md#excel-on-a-self-hosted-runner)
   states the rules for a class C job, with what a person checks on the
   computer, and a reference workflow. That workflow is off unless a profile
