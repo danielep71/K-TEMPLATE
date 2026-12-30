@@ -42,9 +42,33 @@ defaults:
 jobs:
   minimum-python:
     name: Minimum Python (3.11)
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ contains(fromJSON('["HYBRID","SELF_HOSTED_PREFERRED"]'), vars.CI_RUNNER_PROFILE)
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && github.event.repository.private))
+      && fromJSON('["self-hosted","linux","x64","k-ci"]') || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
     timeout-minutes: 5
     steps:
+      - name: Record the runner class
+        env:
+          PROFILE: ${{ vars.CI_RUNNER_PROFILE }}
+          MOVES_IN: HYBRID SELF_HOSTED_PREFERRED
+          HOSTED_CLASS: D
+          SELF_HOSTED_CLASS: B
+        run: |
+          profile="${PROFILE:-GITHUB_HOSTED}"
+          upper="${profile^^}"
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            line="class $SELF_HOSTED_CLASS, self-hosted: profile $upper moves this job and the trust rule accepts this event"
+          elif [[ " $MOVES_IN " == *" $upper "* ]]; then
+            line="class $HOSTED_CLASS, GitHub-hosted: profile $upper moves this job, but the trust rule refuses this event"
+          elif [[ " GITHUB_HOSTED HYBRID SELF_HOSTED_PREFERRED " == *" $upper "* ]]; then
+            line="class $HOSTED_CLASS, GitHub-hosted: profile $upper does not move this job"
+          else
+            line="class $HOSTED_CLASS, GitHub-hosted: profile $profile is not recognised, so the job stays GitHub-hosted"
+          fi
+          echo "Runner for $GITHUB_JOB: $line." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check out candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

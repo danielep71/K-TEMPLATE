@@ -65,6 +65,18 @@ Use only the categories an entry needs.
 
 ### Added
 
+- The repository variable `CI_RUNNER_PROFILE` selects the
+  [execution profile](docs/repo_governance/RUNNERS.md#setting-the-profile).
+  Unset, every job runs where it ran before. The reviewed allowlist
+  `.github/runner-classes.json` lets Minimum Python move to a self-hosted
+  runner in `HYBRID` and `SELF_HOSTED_PREFERRED`, and Repository integrity
+  only in `SELF_HOSTED_PREFERRED`, for trusted events. Each such job takes
+  its runner from one `runs-on` expression and writes its profile and class
+  to the job summary. `tools/runner_routing.py` prints the expression, and
+  `tests/test_runner_routing.py` simulates it for each profile and event.
+  The runner security test now accepts the trust gate inside that
+  expression, so a required check is routed without ever being skipped
+  ([#670](https://github.com/danielep71/K-TEMPLATE/issues/670)).
 - [Moving to private](docs/repo_governance/PRIVATE_MIGRATION.md), the
   playbook to make a repository created from the template private and to
   turn it back. It covers:

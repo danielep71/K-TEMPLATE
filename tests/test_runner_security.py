@@ -39,6 +39,15 @@ PULL_REQUEST_GATE = (
     "github.event.pull_request.user.type != 'Bot' && "
     "github.event.repository.private)"
 )
+# A runs-on expression that applies the gate itself, as the runner allowlist
+# routes a job (docs/repo_governance/RUNNERS.md, "Setting the profile"): a profile
+# condition on one repository variable, the gate, one literal label list and
+# one GitHub-hosted label. A pull request the gate refuses then runs the job on
+# the hosted label: the job still runs, so a required check is never skipped.
+GATED_ROUTE = re.compile(
+    r"contains\(fromJSON\('\[(?:\"[A-Z_]+\")(?:,\"[A-Z_]+\")*\]'\), vars\.[A-Z][A-Z0-9_]*\)"
+    r" && \(" + re.escape(PULL_REQUEST_GATE) + r"\)"
+    r" && fromJSON\('(?P<labels>\[[^'\\]*\])'\) \|\| '(?P<hosted>[\w.-]+)'")
 # The contexts a self-hosted job's runs-on expression may read: repository
 # variables, a choice input, a literal matrix, and the output of a job it needs
 # when that output is itself computed from these contexts.
@@ -116,6 +125,22 @@ def normalized(condition):
     text = str(condition).strip()
     match = re.fullmatch(r'\$\{\{(.*)\}\}', text, re.S)
     return ' '.join((match[1] if match else text).split())
+
+
+def gated_route(runs_on):
+    """Whether runs-on is the gated route form: the gate decides where the job
+    runs, the labels are literal, and the fallback is a GitHub-hosted image."""
+    if not isinstance(runs_on, str):
+        return False
+    match = GATED_ROUTE.fullmatch(normalized(runs_on))
+    if not match or match['hosted'].lower() not in GITHUB_HOSTED:
+        return False
+    try:
+        labels = json.loads(match['labels'])
+    except json.JSONDecodeError:
+        return False
+    return (isinstance(labels, list) and len(labels) > 1 and labels[0] == 'self-hosted'
+            and all(isinstance(label, str) for label in labels))
 
 
 def may_run_self_hosted(runs_on):
@@ -220,7 +245,7 @@ def trigger_problems(document, job, branches):
                                      'and paths'))
         elif not set(filters['branches']) <= branches:
             problems.append(('push', f'push to a branch outside {sorted(branches)}'))
-    if 'pull_request' in events:
+    if 'pull_request' in events and not gated_route(job.get('runs-on')):
         condition = normalized(job.get('if', ''))
         prefix = f'({PULL_REQUEST_GATE}) && '
         if condition != PULL_REQUEST_GATE and not (
@@ -258,8 +283,11 @@ def access_problems(document, job):
 
 def job_problems(document, job, branches):
     """The (rule, detail) pairs a self-hosted job breaks."""
+    # A gated route reads only a repository variable and the gate's own
+    # clauses, and names literal labels: its form is the routing check.
+    routing = [] if gated_route(job.get('runs-on')) else routing_problems(document, job)
     return [*trigger_problems(document, job, branches),
-            *(('routing', detail) for detail in routing_problems(document, job)),
+            *(('routing', detail) for detail in routing),
             *access_problems(document, job)]
 
 
@@ -419,6 +447,49 @@ class SelfHostedSecurityTests(unittest.TestCase):
                 document['jobs']['excel']['if'] = f'({PULL_REQUEST_GATE}) && {rest}'
                 self.assertRule(document, 'pull-request')
 
+    GATED = ("${{ contains(fromJSON('[\"HYBRID\"]'), vars.CI_RUNNER_PROFILE) && ("
+             + PULL_REQUEST_GATE + ") && fromJSON('[\"self-hosted\",\"linux\"]') || "
+             "'ubuntu-24.04' }}")
+
+    def gated(self, runs_on):
+        document = compliant()
+        job = document['jobs']['excel']
+        del job['if']
+        job['runs-on'] = runs_on
+        return document
+
+    def test_a_gated_route_applies_the_gate_in_its_runs_on(self):
+        self.assertEqual(self.problems(self.gated(self.GATED)), [])
+        folded = self.GATED.replace(' && (', '\n&& (').replace(') && fromJSON', ')\n&& fromJSON')
+        self.assertEqual(self.problems(self.gated(folded)), [])
+
+    def test_a_route_that_weakens_or_bypasses_the_gate_fails(self):
+        labels = "fromJSON('[\"self-hosted\",\"linux\"]')"
+        cases = {
+            'profile condition widened': self.GATED.replace(
+                'vars.CI_RUNNER_PROFILE)', 'vars.CI_RUNNER_PROFILE) || true'),
+            'profile condition on the event': self.GATED.replace(
+                'vars.CI_RUNNER_PROFILE', 'github.event.pull_request.title'),
+            'gate without the private clause': self.GATED.replace(
+                ' && github.event.repository.private', ''),
+            'gate without the bot clause': self.GATED.replace(
+                " && github.event.pull_request.user.type != 'Bot'", ''),
+            'labels from a variable': self.GATED.replace(labels, 'fromJSON(vars.LABELS)'),
+            'labels not self-hosted first': self.GATED.replace('["self-hosted', '["linux2'),
+            'fallback not GitHub-hosted': self.GATED.replace("'ubuntu-24.04'", "'k-ci'"),
+            'no gate': self.GATED.replace(f' && ({PULL_REQUEST_GATE})', ''),
+            'gate after an or': self.GATED.replace(' && (', ' || (', 1),
+            'route after a bypass': self.GATED.replace(
+                '${{ ', '${{ fromJSON(\'["self-hosted","linux"]\') || ', 1),
+            'route before more text': self.GATED.replace(" }}", " || 'k-ci' }}"),
+        }
+        for name, runs_on in cases.items():
+            with self.subTest(case=name):
+                self.assertNotEqual(runs_on, self.GATED, name)
+                problems = self.problems(self.gated(runs_on))
+                self.assertTrue(any(': pull-request: ' in problem or ': routing: ' in problem
+                                    for problem in problems), problems)
+
     def test_a_workflow_without_pull_request_needs_no_gate(self):
         document = compliant()
         del document['on']['pull_request']
@@ -566,7 +637,10 @@ class SelfHostedSecurityTests(unittest.TestCase):
             for job_id, job in document['jobs'].items():
                 if 'uses' not in job:
                     with self.subTest(workflow=name, job=job_id):
-                        self.assertFalse(may_run_self_hosted(job['runs-on']))
+                        # A literal hosted image, or a gated route that falls
+                        # back to one when no profile moves the job.
+                        self.assertTrue(not may_run_self_hosted(job['runs-on'])
+                                        or gated_route(job['runs-on']))
 
     def test_the_protected_branches_are_those_of_repository_integrity(self):
         branches = protected_branches()

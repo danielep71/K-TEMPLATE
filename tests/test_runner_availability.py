@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import runner_decision  # noqa: E402
+import runner_routing  # noqa: E402
 from test_runner_security import GITHUB_HOSTED  # noqa: E402
 from test_workflow_controls import load_text, workflows  # noqa: E402
 
@@ -67,36 +68,57 @@ def enforces_results(job: Any) -> bool:
     return False
 
 
-def required_check_problems(documents: dict[str, Any], contexts: set[str]) -> list[str]:
-    """Every required check that could wait for a self-hosted runner, or pass
-    without running.
+def required_check_problems(documents: dict[str, Any], contexts: set[str],
+                            allowlist: runner_routing.Allowlist | None = None) -> list[str]:
+    """Every required check that could wait for a self-hosted runner, change
+    its name, or pass without running.
 
-    A required job runs on one GitHub-hosted image label. A skipped job
+    A required job runs on one GitHub-hosted image label, or on the route the
+    runner allowlist gives it when that route moves it in no profile but
+    SELF_HOSTED_PREFERRED; it falls back to its hosted label otherwise, and
+    still runs. Its name holds no expression, so it is the same in every
+    profile, and no condition but always() or !cancelled() can skip it. A
+    skipped job
     reports success and satisfies a required check, and GitHub skips a job
     when a job it needs fails. So a required job that needs other jobs is the
     result job of the guide: it runs always, tolerates no failure, and its
     result step fails unless every needed job succeeded."""
+    allowlist = runner_routing.load() if allowlist is None else allowlist
     problems = []
     matched: set[str] = set()
     for workflow, document in sorted(documents.items()):
         jobs = (document or {}).get("jobs") or {}
         for job_id, job in jobs.items():
             name = str(job.get("name") or job_id)
-            if name not in contexts and job_id not in contexts:
+            computed = [context for context in contexts if "${{" in name and context in name]
+            if name not in contexts and job_id not in contexts and not computed:
                 continue
-            matched.add(name if name in contexts else job_id)
+            matched.add(name if name in contexts else job_id if job_id in contexts
+                        else computed[0])
             where = f"{workflow}: required check {name!r}"
             runs_on = job.get("runs-on")
-            if not (isinstance(runs_on, str) and runs_on.lower() in GITHUB_HOSTED):
+            route = allowlist.route(workflow, job_id)
+            routed = (route is not None and compact(runs_on)
+                      == runner_routing.expression(allowlist, route))
+            if routed and route and set(route.profiles) - {"SELF_HOSTED_PREFERRED"}:
+                problems.append(f"{where} moves to a self-hosted runner in "
+                                f"{', '.join(route.profiles)}, not only in SELF_HOSTED_PREFERRED")
+            elif not routed and not (isinstance(runs_on, str)
+                                     and runs_on.lower() in GITHUB_HOSTED):
                 problems.append(f"{where} runs on {runs_on!r}, which can wait for a "
                                 "self-hosted runner")
+            if "${{" in str(job.get("name") or ""):
+                problems.append(f"{where} computes its name, which can change with the profile")
+            if "if" in job and not ALWAYS.match(compact(job["if"])):
+                problems.append(f"{where} has a condition that can skip it, and a skipped "
+                                "check passes")
             needs = job.get("needs") or []
             needs = [needs] if isinstance(needs, str) else needs
             if job.get("continue-on-error"):
                 problems.append(f"{where} continues on error, so it never fails")
             if not needs:
                 continue
-            if not ALWAYS.match(compact(job.get("if") or "")):
+            if "if" not in job:
                 problems.append(f"{where} needs {needs} but its condition is not always() "
                                 "or !cancelled(): a failed job it needs skips it, and a "
                                 "skipped check passes")
@@ -337,6 +359,45 @@ class RequiredCheckTests(unittest.TestCase):
         for name, text in cases.items():
             with self.subTest(name=name):
                 self.assertTrue(self.problems(text), name)
+
+    @staticmethod
+    def allowlist(*profiles: str) -> runner_routing.Allowlist:
+        return runner_routing.parse(json.dumps({
+            "variable": "CI_RUNNER_PROFILE",
+            "classes": {"A": "ubuntu-slim", "B": ["self-hosted", "linux"],
+                        "C": ["self-hosted", "windows"], "D": "ubuntu-24.04"},
+            "jobs": [{"workflow": "ci.yml", "job": "check", "class": "D", "moves_to": "B",
+                      "profiles": list(profiles)}]}))
+
+    def routed(self, allowlist: runner_routing.Allowlist, **job: Any) -> list[str]:
+        route = allowlist.routes[0]
+        document = {"jobs": {"check": {"name": "Repository integrity",
+                                       "runs-on": runner_routing.expression(allowlist, route),
+                                       "steps": [{"run": "echo"}], **job}}}
+        return required_check_problems({"ci.yml": document}, {"Repository integrity"},
+                                       allowlist)
+
+    def test_a_required_check_routed_only_in_self_hosted_preferred_passes(self) -> None:
+        self.assertEqual(self.routed(self.allowlist("SELF_HOSTED_PREFERRED")), [])
+
+    def test_a_routed_required_check_that_can_wait_skip_or_rename_fails(self) -> None:
+        preferred = self.allowlist("SELF_HOSTED_PREFERRED")
+        cases = {
+            "moves in HYBRID": self.routed(self.allowlist("HYBRID", "SELF_HOSTED_PREFERRED")),
+            "condition": self.routed(preferred, **{"if": "github.event_name == 'push'"}),
+            "computed name": self.routed(preferred, name=(
+                "${{ vars.CI_RUNNER_PROFILE == 'X' && 'Other' || 'Repository integrity' }}")),
+            "not in the allowlist": required_check_problems(
+                {"other.yml": {"jobs": {"check": {
+                    "name": "Repository integrity",
+                    "runs-on": runner_routing.expression(preferred, preferred.routes[0])}}}},
+                {"Repository integrity"}, preferred),
+        }
+        for name, problems in cases.items():
+            with self.subTest(case=name):
+                self.assertTrue(problems, name)
+        self.assertEqual(len(cases["computed name"]), 1)
+        self.assertIn("computes its name", cases["computed name"][0])
 
     def test_a_required_check_with_no_job_fails(self) -> None:
         self.assertEqual(required_check_problems({}, {"Repository integrity"}),
