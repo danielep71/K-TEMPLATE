@@ -34,8 +34,8 @@ A profile is a policy over the classes, chosen per repository:
 | Profile | Meaning |
 | --- | --- |
 | `GITHUB_HOSTED` | Every job on class A or D. The default, also when nothing is configured, and the only profile of a new repository. |
-| `HYBRID` | The jobs marked eligible in the table below run on class B or C when the event is trusted; every other job stays on class A or D. |
-| `SELF_HOSTED_PREFERRED` | As `HYBRID`, and eligible jobs prefer a self-hosted runner for every trusted event, including scheduled ones. |
+| `HYBRID` | The jobs the runner allowlist moves in `HYBRID` run on class B when the event is trusted; every other job stays on class A or D. No required check moves. |
+| `SELF_HOSTED_PREFERRED` | As `HYBRID`, plus the jobs the allowlist moves in this profile only, among them the required check. |
 
 Rules that hold in every profile:
 
@@ -52,6 +52,52 @@ Rules that hold in every profile:
 - A public repository runs no pull request on a self-hosted runner.
 - A job that cannot run where it is routed fails; it never reports success
   without running.
+
+### Setting the profile
+
+The repository variable `CI_RUNNER_PROFILE` sets the profile; unset, it is
+`GITHUB_HOSTED`. To change it, open **Settings > Secrets and variables >
+Actions > Variables** and set `CI_RUNNER_PROFILE` to `HYBRID` or
+`SELF_HOSTED_PREFERRED`; letter case does not matter. To go back to
+`GITHUB_HOSTED`, delete the variable or set it to `GITHUB_HOSTED`: from the
+next run, every job is GitHub-hosted, with no change to a file.
+
+`.github/runner-classes.json` is the reviewed runner allowlist. It gives the
+labels of each class, and each job that may move: from which class, to which,
+and in which profiles. A listed job selects its runner with one `runs-on`
+expression:
+
+```yaml
+runs-on: >-
+  ${{ contains(fromJSON('["HYBRID","SELF_HOSTED_PREFERRED"]'), vars.CI_RUNNER_PROFILE)
+  && (<the pull-request gate of the trust rule>)
+  && fromJSON('["self-hosted","linux","x64","k-ci"]') || 'ubuntu-24.04' }}
+```
+
+- The expression reads only the variable and the event. With the variable
+  unset, an unknown profile, a profile that does not move the job, or a pull
+  request the trust rule refuses, it gives the job's GitHub-hosted label. The
+  job still runs, so a required check is never skipped.
+- The gate decides where the job runs, not whether it runs. The security test
+  accepts it in this form in place of the job's `if`.
+- No file is read when a workflow runs, so a pull request that edits the
+  allowlist does not change the routing of its own run. A pull request still
+  runs its own workflow files: a writer can change a job's routing in one, as
+  with any workflow change, and the gate keeps forks, bots and every pull
+  request of a public repository off self-hosted runners.
+- The first step of a listed job, **Record the runner class**, writes the
+  profile, the class and the reason to the job summary.
+- Class C is never routed. Excel work never runs GitHub-hosted, so an Excel
+  job names its labels literally.
+- `tests/test_runner_routing.py` fails when the allowlist is not valid, or
+  when a listed job's `runs-on` or first step differs from what
+  `python tools/runner_routing.py --show` prints. A broken allowlist fails
+  Repository integrity; it never falls back.
+
+To let another job move, add its entry to the allowlist, copy into the job the
+`runs-on` and the first step that `python tools/runner_routing.py --show`
+prints, list the job's permissions, and set its **May move to** cell in the
+placement table below.
 
 <a id="fixed-placements"></a>
 
@@ -265,7 +311,9 @@ As a consequence:
 
 ### The decision before a job starts
 
-A workflow that routes a job between classes runs `tools/runner_decision.py`
+The [profile expression](#setting-the-profile) needs no job of its own. A
+workflow that needs a decision the expression cannot make, such as an opt-in
+fallback, runs `tools/runner_decision.py`
 once, in a small job on class A, and gives its `runner` output to the work
 job (`runs-on: ${{ fromJSON(needs.<decision>.outputs.runner) }}`). One
 decision per run means no workload runs twice. It decides in this order:
@@ -325,7 +373,7 @@ result:
 | Busy | The job waits in the queue while the runner finishes another job. | No in `GITHUB_HOSTED` and `HYBRID`; in `SELF_HOSTED_PREFERRED` it waits too | Wait, or add a runner with the same labels. | None automatic: the state cannot be read. |
 | Offline briefly | The job waits, then starts when the computer wakes or the service restarts. | As for busy | Bring the computer or service back; the job then starts by itself. | None automatic. |
 | Offline for long | The job stays queued and fails after 24 hours. | As for busy | Manual recovery below. | Manual: set the profile to `GITHUB_HOSTED` and run eligible work again. Excel work waits for its runner. |
-| Configuration missing | No runner has every label, so the job waits as if offline. Or the decision reads an unknown profile and says so. | As for busy | Correct the labels, or the repository variable that sets the profile, then run the job again. | Unreadable decision: eligible work runs on class D, other work fails. |
+| Configuration missing | No runner has every label, so the job waits as if offline. An unknown profile runs the job GitHub-hosted, and its summary says the profile is not recognised. | As for busy | Correct the labels, or the `CI_RUNNER_PROFILE` variable, then run the job again. | Unknown profile: GitHub-hosted. Unreadable decision of the decision tool: eligible work runs on class D, other work fails. |
 | Operating system incompatible | The job starts and fails at its first step that needs another system. | No in `GITHUB_HOSTED` and `HYBRID` | Fix the runner's labels so that the job no longer matches it, then run again. | None: a failure is never turned into success. |
 | Software missing | The job starts and fails at the step that needs the tool. | No in `GITHUB_HOSTED` and `HYBRID` | Install the tool on the runner, or record that the job needs it, then run again. | None: a failure is never turned into success. |
 | Failure during the job | The job fails. If the runner was lost, GitHub reports that it lost communication with it. | No in `GITHUB_HOSTED` and `HYBRID` | Run the failed jobs again once. If it fails again, treat it as a test failure. Report a cleanup failure apart from the test result. | None: a failure is never turned into success. |
@@ -339,7 +387,7 @@ When a self-hosted runner is down and work waits for it:
    which only a person has here.
 2. If the runner can come back soon, restart the computer or the runner
    service. Queued jobs then start by themselves.
-3. Otherwise, set the repository variable that sets the profile to `GITHUB_HOSTED`,
+3. Otherwise, set the repository variable `CI_RUNNER_PROFILE` to `GITHUB_HOSTED`,
    cancel the waiting run, and run it again. Eligible work then runs on a
    GitHub-hosted runner. Excel work does not run, and its check stays failed
    until its runner is back.
@@ -373,7 +421,7 @@ changing a rule that depends on it.
 ## 🆕 In a new repository
 
 A repository created from the template starts with the `GITHUB_HOSTED`
-profile: classes A and D only, no runner to register and no configuration to
-set. A self-hosted class is an explicit choice, made once the repository is
+profile, with `CI_RUNNER_PROFILE` unset: classes A and D only, no runner to
+register and no configuration to set. A self-hosted class is an explicit choice, made once the repository is
 private and its trusted events are known, and it never moves a fixed
 placement.

@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 
 import check_repository  # noqa: E402
+import runner_routing  # noqa: E402
 
 try:
     import strict_yaml
@@ -215,6 +216,17 @@ def workflow_paths(root=ROOT):
 
 def workflows():
     return {path.name: load(path) for path in workflow_paths()}
+
+
+def hosted_label(workflow, job_id, job):
+    """The GitHub-hosted label of a job: its runs-on, or for a job the runner
+    allowlist routes, the label its runs-on expression falls back to."""
+    allowlist = runner_routing.load()
+    route = allowlist.route(workflow, job_id)
+    if route and ' '.join(str(job.get('runs-on')).split()) == runner_routing.expression(
+            allowlist, route):
+        return allowlist.classes[route.hosted]
+    return job.get('runs-on')
 
 
 def runner_placement(text=None):
@@ -454,13 +466,15 @@ class WorkflowControlTests(unittest.TestCase):
                 if 'uses' in job:
                     continue
                 with self.subTest(workflow=name, job=job_id):
-                    # One literal label per job, so that this list sees every runner.
-                    self.assertIsInstance(job.get('runs-on'), str)
-                    if job['runs-on'] == 'ubuntu-slim':
+                    # One literal label per job, or the routing of the runner
+                    # allowlist, so that this list sees every runner.
+                    label = hosted_label(name, job_id, job)
+                    self.assertIsInstance(label, str)
+                    if label == 'ubuntu-slim':
                         found.add((name, job_id))
                         self.assertLessEqual(job['timeout-minutes'], SLIM_TIMEOUT)
                     else:
-                        self.assertEqual(job['runs-on'], 'ubuntu-24.04')
+                        self.assertEqual(label, 'ubuntu-24.04')
         # A repository may delete an optional workflow, such as the traffic collection.
         self.assertEqual(found, {(name, job) for name, job in SLIM_JOBS
                                  if (WORKFLOWS / name).is_file()})
@@ -470,7 +484,8 @@ class WorkflowControlTests(unittest.TestCase):
                              ('codeql.yml', 'analyze-pr'), ('scorecard.yml', 'analysis'),
                              *(('release.yml', job) for job in documents['release.yml']['jobs'])):
             with self.subTest(standard=(name, job_id)):
-                self.assertEqual(documents[name]['jobs'][job_id]['runs-on'], 'ubuntu-24.04')
+                job = documents[name]['jobs'][job_id]
+                self.assertEqual(hosted_label(name, job_id, job), 'ubuntu-24.04')
 
     def test_the_runner_guide_places_every_job(self):
         rows = runner_placement()
@@ -481,14 +496,16 @@ class WorkflowControlTests(unittest.TestCase):
         for key, job in found.items():
             row = rows[key]
             with self.subTest(job=key):
-                self.assertEqual(row['runner'], job['runs-on'])
-                self.assertEqual(row['class'], RUNNER_CLASSES[job['runs-on']])
+                label = hosted_label(key[0], key[1], job)
+                self.assertEqual(row['runner'], label)
+                self.assertEqual(row['class'], RUNNER_CLASSES[label])
                 self.assertTrue(row['reason'])
                 # A job that writes, a fixed placement and a slim job never move.
                 if key in WRITE_PERMISSIONS or key in FIXED_PLACEMENTS or key in SLIM_JOBS:
                     self.assertEqual(row['move'], '—')
-                else:
-                    self.assertIn(row['move'], ('—', 'B'))
+                # A job moves exactly when the runner allowlist routes it.
+                route = runner_routing.load().route(*key)
+                self.assertEqual(row['move'], route.moves_to if route else '—')
 
     def test_runner_placement_rejects_a_missing_or_unknown_row(self):
         text = (ROOT / RUNNER_GUIDE).read_text(encoding='utf-8')
@@ -1187,7 +1204,9 @@ class WorkflowControlTests(unittest.TestCase):
         self.assertEqual(job['name'], 'Minimum Python (3.11)')
         self.assertNotEqual(job['name'], REQUIRED_CHECK)
         self.assertNotIn('if', job)
-        self.assertNotIn('permissions', job)
+        # The runner allowlist may route it, and a job that may run
+        # self-hosted lists its permissions: the workflow's, no more.
+        self.assertIn(job.get('permissions'), (None, {'contents': 'read'}))
         self.assertEqual(job['timeout-minutes'], 5)
         self.assertEqual(job['steps'][-1]['run'], 'python -m unittest discover -s tests')
         concurrency = document['concurrency']

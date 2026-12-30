@@ -1,0 +1,26 @@
+{
+  "note": "Reviewed allowlist of runner routing. Each class has a fixed label set; each job listed here may move from its GitHub-hosted class to a self-hosted class, only in the profiles named, and only for an event the trust rule accepts. docs/repo_governance/RUNNERS.md explains it; tools/runner_routing.py prints the runs-on expression and the summary step each listed job must carry, and tests/test_runner_routing.py fails when a workflow differs.",
+  "variable": "CI_RUNNER_PROFILE",
+  "classes": {
+    "A": "ubuntu-slim",
+    "B": ["self-hosted", "linux", "x64", "k-ci"],
+    "C": ["self-hosted", "windows", "x64", "excel"],
+    "D": "ubuntu-24.04"
+  },
+  "jobs": [
+    {
+      "workflow": "minimum-python.yml",
+      "job": "minimum-python",
+      "class": "D",
+      "moves_to": "B",
+      "profiles": ["HYBRID", "SELF_HOSTED_PREFERRED"]
+    },
+    {
+      "workflow": "repository-integrity.yml",
+      "job": "repository-integrity",
+      "class": "D",
+      "moves_to": "B",
+      "profiles": ["SELF_HOSTED_PREFERRED"]
+    }
+  ]
+}
