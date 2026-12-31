@@ -75,8 +75,12 @@ Use only the categories an entry needs.
   the initializer checks that every workflow and CI tool, the runner profile
   `.github/runner-classes.json` included, reaches an initialized copy byte for
   byte; the only exception is the traffic workflow, which `--remove-traffic`
-  deletes. A new repository has no `CI_RUNNER_PROFILE` variable, so it starts
-  with the `GITHUB_HOSTED` profile.
+  deletes. The same test covers the Excel tools of a self-hosted runner,
+  `tools/devbuild/excel_lock.py`, `excel_process.py` and `excel_run.py`, and
+  checks that the section *Excel on a self-hosted runner* of `RUNNERS.md`
+  reaches the copy unchanged. A new repository has no `CI_RUNNER_PROFILE`
+  variable, so it starts with the `GITHUB_HOSTED` profile
+  ([#662](https://github.com/danielep71/K-TEMPLATE/issues/662)).
 - The [self-hosted runner deployment](docs/setup/SELF_HOSTED_RUNNERS.md)
   guide compares five ways to run classes B and C on one Windows 11 computer,
   on every criterion, with a source for each GitHub and Microsoft fact. It
