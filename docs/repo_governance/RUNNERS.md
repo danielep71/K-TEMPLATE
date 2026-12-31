@@ -492,7 +492,7 @@ changing a rule that depends on it.
 | An ephemeral or just-in-time runner takes one job and is then removed. | [Self-hosted runners reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners) |
 | Self-hosted minutes are free and do not reduce the included usage; GitHub-hosted minutes are rounded up per job. | [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [Runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing) |
 | `ubuntu-slim` is an unprivileged container with 1 CPU and a 15-minute job timeout, in public and private repositories. | [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) |
-| Listing a repository's self-hosted runners needs the administration permission; the job token has no such permission. Read on 2026-12-30. | [Self-hosted runners REST API](https://docs.github.com/en/rest/actions/self-hosted-runners), [Job token permissions](https://docs.github.com/en/actions/reference/authentication/workflow-syntax-for-github-actions#permissions) |
+| Listing a repository's self-hosted runners needs the administration permission; the job token has no such permission. Read on 2026-12-30. | [Self-hosted runners REST API](https://docs.github.com/en/rest/actions/self-hosted-runners), [Job token permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions) |
 
 ## 🆕 In a new repository
 

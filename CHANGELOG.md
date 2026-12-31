@@ -741,6 +741,11 @@ Use only the categories an entry needs.
 
 ### Fixed
 
+- The sources table of
+  [what the job token can see](docs/repo_governance/RUNNERS.md#what-the-job-token-can-see)
+  cited a GitHub page that has moved and returned HTTP 404, which failed the
+  weekly **Link check**. It now cites the workflow syntax page
+  ([#694](https://github.com/danielep71/K-TEMPLATE/issues/694)).
 - **Closing keywords** no longer fails when the title or body of a closed or
   merged pull request is edited. Once its head branch was deleted, its head
   commit was not in the clone, and the run ended with exit code 2, leaving a
