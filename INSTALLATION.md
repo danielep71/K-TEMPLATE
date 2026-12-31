@@ -344,13 +344,27 @@ hand compiles with **Debug → Compile VBAProject**, which needs no Trust
 access, and records `compile=PASS`.
 
 Excel opens visibly while the run lasts. Apart from **Enable Content**, leave
-it alone: a dialog it shows stops the run until you close it, and the command
-gives up after `--timeout` seconds (600 by default). A run that stops early
+it alone: a dialog it shows stops the run until you close it. After
+`--timeout` seconds (600 by default) the command gives up: it records which
+dialog was open, and ends the Excel instance it started, and only that one. A run that stops early
 still writes `host.txt`, with the outcome `NOT_ENABLED` when the macros were
 not enabled in time, `EXECUTION_TIMEOUT` after `--timeout`, `UNAVAILABLE`
 when Excel could not be started or `INCOMPLETE` when the run stopped before
 its end. That record is evidence of how the run stopped, never of a pass;
 run the command again.
+
+The command also writes `test-results\excel-run-cleanup.txt`: how the
+Excel instance it started ended, and how many other Excel processes were
+running, which it leaves alone. `python tools/devbuild/excel_run.py
+--check-cleanup` reads it and fails when that Excel may still be running,
+apart from the test result. `--macro-timeout <seconds>` limits each entry
+point: past it, the command ends the Excel instance it started, and only
+that one, and records which dialog it showed.
+
+On a self-hosted runner, nobody clicks **Enable Content** and other Excel
+jobs may share the computer: run the command with `--unattended` and
+`--lock <file>`, under the rules of
+[Excel on a self-hosted runner](docs/repo_governance/RUNNERS.md#excel-on-a-self-hosted-runner).
 
 Record the run [by hand](docs/repo_governance/EXCEL_RUN.md#by-hand) instead
 when the project has forms, when the build fails, or when you need a full

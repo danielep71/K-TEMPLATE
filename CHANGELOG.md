@@ -77,6 +77,37 @@ Use only the categories an entry needs.
   byte; the only exception is the traffic workflow, which `--remove-traffic`
   deletes. A new repository has no `CI_RUNNER_PROFILE` variable, so it starts
   with the `GITHUB_HOSTED` profile.
+- The [self-hosted runner deployment](docs/setup/SELF_HOSTED_RUNNERS.md)
+  guide compares five ways to run classes B and C on one Windows 11 computer,
+  on every criterion, with a source for each GitHub and Microsoft fact. It
+  recommends:
+  - class C: a native Windows runner, signed in under an account of its own;
+  - class B: no runner while the repositories are public, and a Hyper-V
+    virtual machine for a private one.
+
+  It marks each step that needs administrator rights, and covers
+  maintenance, monitoring by hand and recovery, including the return to
+  `GITHUB_HOSTED`
+  ([#673](https://github.com/danielep71/K-TEMPLATE/issues/673)).
+- [Excel on a self-hosted runner](docs/repo_governance/RUNNERS.md#excel-on-a-self-hosted-runner)
+  states the rules for a class C job, with what a person checks on the
+  computer, and a reference workflow. That workflow is off unless a profile
+  uses self-hosted runners, and `tests/test_runner_security.py` checks it.
+  `tools/devbuild/excel_run.py` gains what those rules need:
+  - `--lock <file>` holds a machine-wide operating-system lock while Excel
+    runs (`tools/devbuild/excel_lock.py`). The next job reports a job that
+    left its Excel running, and ends nothing;
+  - `--macro-timeout` adds a watchdog per entry point. It records which
+    dialog the run's Excel showed, then ends that instance, and only that
+    one, by its process id and start time;
+  - `--unattended` does not wait for **Enable Content**;
+  - the cleanup result is written apart, to `<folder>-cleanup.txt`, and
+    `--check-cleanup` fails when the run's Excel may still be running,
+    whatever the tests found;
+  - other Excel processes are counted and left alone.
+
+  Tests fake Excel and the process table; no Excel run was made
+  ([#671](https://github.com/danielep71/K-TEMPLATE/issues/671)).
 - The repository variable `CI_RUNNER_PROFILE` selects the
   [execution profile](docs/repo_governance/RUNNERS.md#setting-the-profile).
   Unset, every job runs where it ran before. The reviewed allowlist
@@ -417,7 +448,9 @@ Use only the categories an entry needs.
   `tools/run_tests.py`. It still runs every test: it fails when a module's
   process fails or when a test that `python -m unittest discover -s tests`
   collects neither ran nor was skipped with its whole class or module. The
-  hosted job takes 52 seconds instead of 70, one billed minute instead of two
+  hosted job takes 52 seconds instead of 70, one billed minute instead of two.
+  Repository integrity still runs every check on every pull request, whatever
+  files it changes; the decision log records why (D005)
   ([#655](https://github.com/danielep71/K-TEMPLATE/issues/655)).
 - **Keep milestones issue-only** starts a job on a pull request event only
   where it can act: the removal when the event's payload shows a milestone,
@@ -710,6 +743,11 @@ Use only the categories an entry needs.
 
 ### Fixed
 
+- The sources table of
+  [what the job token can see](docs/repo_governance/RUNNERS.md#what-the-job-token-can-see)
+  cited a GitHub page that has moved and returned HTTP 404, which failed the
+  weekly **Link check**. It now cites the workflow syntax page
+  ([#694](https://github.com/danielep71/K-TEMPLATE/issues/694)).
 - **Closing keywords** no longer fails when the title or body of a closed or
   merged pull request is edited. Once its head branch was deleted, its head
   commit was not in the clone, and the run ended with exit code 2, leaving a
