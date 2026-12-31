@@ -448,7 +448,9 @@ Use only the categories an entry needs.
   `tools/run_tests.py`. It still runs every test: it fails when a module's
   process fails or when a test that `python -m unittest discover -s tests`
   collects neither ran nor was skipped with its whole class or module. The
-  hosted job takes 52 seconds instead of 70, one billed minute instead of two
+  hosted job takes 52 seconds instead of 70, one billed minute instead of two.
+  Repository integrity still runs every check on every pull request, whatever
+  files it changes; the decision log records why (D005)
   ([#655](https://github.com/danielep71/K-TEMPLATE/issues/655)).
 - **Keep milestones issue-only** starts a job on a pull request event only
   where it can act: the removal when the event's payload shows a milestone,
