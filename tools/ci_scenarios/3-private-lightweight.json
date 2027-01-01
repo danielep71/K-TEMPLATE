@@ -1,0 +1,58 @@
+{
+  "name": "Private, lightweight runners",
+  "description": "Every repository private, with the short governance jobs on the 1-CPU runner.",
+  "visibility": "private",
+  "assumptions": [
+    "Every repository is private.",
+    "The governance jobs and the availability checks of the code-scanning and Scorecard workflows run on ubuntu-slim (class A); the analyses stay on the 2-core runner (class D).",
+    "ubuntu-slim has one CPU instead of two; these jobs mostly wait on API calls, so their time is assumed unchanged (factor 1.0)."
+  ],
+  "moves": [
+    {
+      "workflow": "codeql.yml",
+      "job": "Analyze.*",
+      "to": "D"
+    },
+    {
+      "workflow": "scorecard.yml",
+      "job": "Scorecard analysis",
+      "to": "D"
+    },
+    {
+      "workflow": "closing-keywords.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "codeql.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "issue-triage.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "labels-drift.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "labels-sync.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "link-check.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "pr-milestones.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "scorecard.yml",
+      "to": "A"
+    },
+    {
+      "workflow": "settings-drift.yml",
+      "to": "A"
+    }
+  ]
+}

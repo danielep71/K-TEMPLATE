@@ -201,6 +201,11 @@ jobs:
           if [ "$ATTESTED" != "success" ]; then
             printf '\n%s %s\n' "The source bundle has no build provenance attestation: this" \
               "private repository does not enable RELEASE_ATTESTATIONS." >> notes.md
+            # Not a pass (docs/repo_governance/PRIVATE_REPOSITORIES.md).
+            reason="this private repository does not enable RELEASE_ATTESTATIONS"
+            echo "::notice::NOT AVAILABLE: build provenance attestation (${reason})."
+            echo "NOT AVAILABLE: build provenance attestation (${reason}); the bundle is not attested." \
+              >> "$GITHUB_STEP_SUMMARY"
           fi
           gh release create "$TAG" --draft --verify-tag --title "$TAG" \
             --notes-file notes.md dist/*

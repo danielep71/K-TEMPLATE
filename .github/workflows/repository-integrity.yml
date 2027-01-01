@@ -4,7 +4,12 @@ on:
   pull_request:
   # A pull request's head is checked by its own run; a push is checked only
   # where it lands: the default branch, listed by name (Repository integrity
-  # fails while it is missing), and the release branches.
+  # fails while it is missing), and the release branches. The release
+  # verification reads the run of the default branch's commit. A release
+  # branch's run stays although its pull request checked the same tree: the
+  # rulesets do not check the push that creates the branch, and they are not
+  # enforced on a private repository whose plan lacks them, where a push needs
+  # no pull request (#656).
   push:
     branches:
       - main
@@ -28,7 +33,12 @@ defaults:
 jobs:
   repository-integrity:
     name: Repository integrity
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ contains(fromJSON('["SELF_HOSTED_PREFERRED"]'), vars.CI_RUNNER_PROFILE)
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && github.event.repository.private))
+      && fromJSON('["self-hosted","linux","x64","k-ci"]') || 'ubuntu-24.04' }}
+    permissions:
+      contents: read
     timeout-minutes: 10
     env:
       # The quality-gate tests fail instead of skipping when a tool is missing.
@@ -37,6 +47,25 @@ jobs:
       ACTIONLINT_VERSION: "1.7.12"
       ACTIONLINT_LINUX_AMD64_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
     steps:
+      - name: Record the runner class
+        env:
+          PROFILE: ${{ vars.CI_RUNNER_PROFILE }}
+          MOVES_IN: SELF_HOSTED_PREFERRED
+          HOSTED_CLASS: D
+          SELF_HOSTED_CLASS: B
+        run: |
+          profile="${PROFILE:-GITHUB_HOSTED}"
+          upper="${profile^^}"
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            line="class $SELF_HOSTED_CLASS, self-hosted: profile $upper moves this job and the trust rule accepts this event"
+          elif [[ " $MOVES_IN " == *" $upper "* ]]; then
+            line="class $HOSTED_CLASS, GitHub-hosted: profile $upper moves this job, but the trust rule refuses this event"
+          elif [[ " GITHUB_HOSTED HYBRID SELF_HOSTED_PREFERRED " == *" $upper "* ]]; then
+            line="class $HOSTED_CLASS, GitHub-hosted: profile $upper does not move this job"
+          else
+            line="class $HOSTED_CLASS, GitHub-hosted: profile $profile is not recognised, so the job stays GitHub-hosted"
+          fi
+          echo "Runner for $GITHUB_JOB: $line." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check out candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +94,8 @@ jobs:
           fi
           echo "Candidate verified: $head"
       - name: Set up Python
+        # No pip cache: the downloads it would replace take under a second
+        # (docs/repo_governance/CI_USAGE.md#-caches-and-artifact-retention).
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13.18"

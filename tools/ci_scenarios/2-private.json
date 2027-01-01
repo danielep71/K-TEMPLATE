@@ -1,0 +1,10 @@
+{
+  "name": "Private, today's workflows",
+  "description": "Every repository made private, with no change to its workflows.",
+  "visibility": "private",
+  "assumptions": [
+    "Every repository is private, so every GitHub-hosted minute is charged.",
+    "Nothing moves: every job keeps the runner it used."
+  ],
+  "moves": []
+}

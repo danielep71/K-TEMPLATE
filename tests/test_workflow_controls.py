@@ -30,6 +30,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 sys.path.insert(0, str(ROOT / 'tools'))
 
 import check_repository  # noqa: E402
+import runner_routing  # noqa: E402
 
 try:
     import strict_yaml
@@ -52,6 +53,147 @@ WRITE_PERMISSIONS = {
     ('release.yml', 'attest'): {'id-token', 'attestations'},
     ('release.yml', 'draft'): {'contents'},
 }
+# The only jobs on the 1-CPU ubuntu-slim container runner: short jobs that need
+# no Docker and no privileged operation. Its job timeout is 15 minutes
+# (docs/repo_governance/CI_USAGE.md#runner-classes).
+SLIM_JOBS = {
+    ('closing-keywords.yml', 'check'),
+    ('codeql.yml', 'availability'),
+    ('issue-triage.yml', 'audit'),
+    ('labels-drift.yml', 'detect'),
+    ('labels-sync.yml', 'reconcile'),
+    ('link-check.yml', 'external'),
+    ('pr-milestones.yml', 'reconcile'),
+    ('pr-milestones.yml', 'watch'),
+    ('scorecard.yml', 'visibility'),
+    ('settings-drift.yml', 'detect'),
+    ('traffic-history.yml', 'alert'),
+    ('traffic-history.yml', 'collect'),
+}
+SLIM_TIMEOUT = 15
+# The runner architecture: its job placement table lists every job
+# (docs/repo_governance/RUNNERS.md#-job-placement).
+RUNNER_GUIDE = 'docs/repo_governance/RUNNERS.md'
+RUNNER_CLASSES = {'ubuntu-slim': 'A', 'ubuntu-24.04': 'D'}
+# The jobs that stay GitHub-hosted in every profile (RUNNERS.md#fixed-placements).
+FIXED_PLACEMENTS = {
+    ('codeql.yml', 'analyze'),
+    ('codeql.yml', 'analyze-pr'),
+    ('scorecard.yml', 'analysis'),
+    ('release.yml', 'verify'),
+    ('release.yml', 'build'),
+    ('release.yml', 'attest'),
+    ('release.yml', 'draft'),
+}
+# The concurrency rule of each workflow, by family
+# (docs/repo_governance/CI_USAGE.md#-concurrency). Every workflow belongs to one family.
+CONCURRENCY_FAMILIES = {
+    # A newer run of the same pull request cancels the one it supersedes.
+    'pull-request': {'closing-keywords.yml'},
+    # A pull request's runs as above; every push or manual run has a group of
+    # its own and is never cancelled nor queued: it is the evidence of its commit.
+    'pull-request-and-evidence': {'codeql.yml', 'minimum-python.yml', 'repository-integrity.yml'},
+    # A run that writes, or is release evidence, is never cancelled; a newer
+    # run waits.
+    'writer': {'issue-triage.yml', 'labels-sync.yml', 'pr-milestones.yml', 'release.yml',
+               'traffic-history.yml'},
+    # A read-only report: a newer run reports the same or a newer state, so it
+    # cancels the one it supersedes.
+    'report': {'labels-drift.yml', 'link-check.yml', 'scorecard.yml', 'settings-drift.yml'},
+}
+PULL_REQUEST_ONLY = "${{ github.event_name == 'pull_request' }}"
+
+
+def concurrency_problems(family, concurrency):
+    """Why a workflow's concurrency block breaks its family's rule; empty if it keeps it."""
+    group, cancel = str(concurrency.get('group', '')), concurrency.get('cancel-in-progress')
+    problems = []
+    if family in ('pull-request', 'pull-request-and-evidence') \
+            and 'github.event.pull_request.number' not in group:
+        problems.append('the group does not name the pull request')
+    if family == 'pull-request' and cancel is not True:
+        problems.append('a superseded pull request run is not cancelled')
+    if family == 'pull-request-and-evidence':
+        if cancel != PULL_REQUEST_ONLY:
+            problems.append(f'cancel-in-progress must be {PULL_REQUEST_ONLY}')
+        if 'github.run_id' not in group or 'github.ref' in group:
+            problems.append('a push or manual run does not have a group of its own')
+    if family == 'writer' and cancel is not False:
+        problems.append('a writer can be cancelled')
+    if family == 'report' and cancel is not True:
+        problems.append('a superseded report is not cancelled')
+    return problems
+
+
+# The retention of every artifact a workflow uploads, by the prefix of its
+# name; CI_USAGE.md#-caches-and-artifact-retention says where its evidence is
+# kept. A shorter retention needs that note first.
+ARTIFACT_RETENTION = {
+    ('codeql.yml', 'codeql-pr-'): 30,
+    ('issue-triage.yml', 'issue-triage-'): 30,
+    ('labels-drift.yml', 'label-drift-'): 30,
+    ('release.yml', 'release-dist-'): 30,
+    ('repository-integrity.yml', 'integrity-'): 30,
+    ('scorecard.yml', 'scorecard-'): 30,
+}
+CI_USAGE_GUIDE = 'docs/repo_governance/CI_USAGE.md'
+
+
+# The security controls a repository may not have. For each: the step that
+# decides, the jobs it gates and the capability its NOT AVAILABLE summary line
+# names (docs/repo_governance/PRIVATE_REPOSITORIES.md). A gated job whose skip
+# path writes no such line would read as a pass.
+CAPABILITY_GATES = {
+    'code scanning': ('codeql.yml', 'availability', 'Check visibility and opt-in',
+                      ['analyze', 'analyze-pr']),
+    'OpenSSF Scorecard': ('scorecard.yml', 'visibility', 'Read the repository visibility',
+                          ['analysis']),
+    'build provenance attestation': ('release.yml', 'draft', 'Create the draft release',
+                                     ['attest']),
+}
+# Hosts that are GitHub itself.
+GITHUB_HOSTS = {'github.com', 'api.github.com'}
+# Every action a workflow uses, and where it sends data. Only an action marked
+# PUBLIC_ONLY sends anything outside GitHub, and its job runs only on a public
+# repository.
+PUBLIC_ONLY = 'publishes outside GitHub: public repositories only'
+ACTION_DESTINATIONS = {
+    'actions/attest-build-provenance': "GitHub; a private repository's attestation stays in "
+                                       "GitHub's own Sigstore instance",
+    'actions/checkout': 'GitHub',
+    'actions/create-github-app-token': 'GitHub',
+    'actions/download-artifact': 'GitHub',
+    'actions/setup-node': 'downloads Node.js; sends nothing',
+    'actions/setup-python': 'downloads Python; sends nothing',
+    'actions/upload-artifact': 'GitHub',
+    'github/codeql-action/analyze': 'GitHub',
+    'github/codeql-action/init': 'GitHub',
+    'github/codeql-action/upload-sarif': 'GitHub',
+    'ossf/scorecard-action': PUBLIC_ONLY,
+}
+# Every run step that reaches the network outside GitHub's own tools, and
+# what it sends. None sends repository content, reports or metadata.
+OUTBOUND_STEPS = {
+    ('link-check.yml', 'external', 'Check relative links, anchors and external links'):
+        "requests each external link of the Markdown files; sends only the request, and "
+        "never requests this repository's own URLs",
+    ('minimum-python.yml', 'minimum-python', 'Install pinned configuration parser'):
+        'downloads a hash-locked package from PyPI',
+    ('repository-integrity.yml', 'repository-integrity', 'Install pinned configuration parser'):
+        'downloads a hash-locked package from PyPI',
+    ('repository-integrity.yml', 'repository-integrity',
+     'Install hash-locked Python quality tools'): 'downloads hash-locked packages from PyPI',
+    ('repository-integrity.yml', 'repository-integrity', 'Install checksum-verified actionlint'):
+        'downloads a checksum-verified release from github.com',
+    ('traffic-history.yml', 'collect', 'Fetch traffic from the GitHub API'):
+        'reads the GitHub REST API',
+}
+NETWORK_COMMANDS = re.compile(r'\b(?:curl|wget|nc|scp|rsync|ssh|ftp|npm|npx)\b|pip install'
+                              r'|--external')
+UPLOAD_OPTIONS = re.compile(r'(?:^|\s)(?:-T|--upload-file|-d|--data[\w-]*|-F|--form[\w-]*'
+                            r'|--post[\w-]*|-X\s*(?:POST|PUT|PATCH))(?=\s|=|$)')
+
+
 PINNED = re.compile(r'^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$')
 DOCKER_PINNED = re.compile(r'^docker://[^@\s]+@sha256:[0-9a-f]{64}$')
 # The version a pin stands for, after it on the same line: "# v4.39.1".
@@ -74,6 +216,36 @@ def workflow_paths(root=ROOT):
 
 def workflows():
     return {path.name: load(path) for path in workflow_paths()}
+
+
+def hosted_label(workflow, job_id, job):
+    """The GitHub-hosted label of a job: its runs-on, or for a job the runner
+    allowlist routes, the label its runs-on expression falls back to."""
+    allowlist = runner_routing.load()
+    route = allowlist.route(workflow, job_id)
+    if route and ' '.join(str(job.get('runs-on')).split()) == runner_routing.expression(
+            allowlist, route):
+        return allowlist.classes[route.hosted]
+    return job.get('runs-on')
+
+
+def runner_placement(text=None):
+    """The rows of the job placement table of the runner guide, by workflow and job."""
+    if text is None:
+        text = (ROOT / RUNNER_GUIDE).read_text(encoding='utf-8')
+    block = re.search(r'<!-- BEGIN job-placement -->\n(.*?)<!-- END job-placement -->',
+                      text, re.S)
+    assert block, 'the job placement table has lost its markers'
+    rows = {}
+    for line in block[1].splitlines()[2:]:
+        cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+        assert len(cells) == 6, f'malformed row: {line}'
+        name, job, runner, klass, move, reason = cells
+        key = (name.strip('`'), job.strip('`'))
+        assert key not in rows, f'{key} is placed twice'
+        rows[key] = {'runner': runner.strip('`'), 'class': klass, 'move': move,
+                     'reason': reason}
+    return rows
 
 
 class Source:
@@ -287,6 +459,74 @@ class WorkflowControlTests(unittest.TestCase):
                 with self.subTest(workflow=name, job=job_id):
                     self.assertIsInstance(job.get('timeout-minutes'), int)
 
+    def test_only_the_listed_jobs_run_on_the_slim_runner(self):
+        found = set()
+        for name, document in workflows().items():
+            for job_id, job in document['jobs'].items():
+                if 'uses' in job:
+                    continue
+                with self.subTest(workflow=name, job=job_id):
+                    # One literal label per job, or the routing of the runner
+                    # allowlist, so that this list sees every runner.
+                    label = hosted_label(name, job_id, job)
+                    self.assertIsInstance(label, str)
+                    if label == 'ubuntu-slim':
+                        found.add((name, job_id))
+                        self.assertLessEqual(job['timeout-minutes'], SLIM_TIMEOUT)
+                    else:
+                        self.assertEqual(label, 'ubuntu-24.04')
+        # A repository may delete an optional workflow, such as the traffic collection.
+        self.assertEqual(found, {(name, job) for name, job in SLIM_JOBS
+                                 if (WORKFLOWS / name).is_file()})
+        # The required check, the analyses and the release keep the 2-core runner.
+        documents = workflows()
+        for name, job_id in (REQUIRED_JOB, MINIMUM_JOB, ('codeql.yml', 'analyze'),
+                             ('codeql.yml', 'analyze-pr'), ('scorecard.yml', 'analysis'),
+                             *(('release.yml', job) for job in documents['release.yml']['jobs'])):
+            with self.subTest(standard=(name, job_id)):
+                job = documents[name]['jobs'][job_id]
+                self.assertEqual(hosted_label(name, job_id, job), 'ubuntu-24.04')
+
+    def test_the_runner_guide_places_every_job(self):
+        rows = runner_placement()
+        found = {(name, job_id): job for name, document in workflows().items()
+                 for job_id, job in document['jobs'].items() if 'uses' not in job}
+        # A repository may delete an optional workflow; its rows then go too.
+        self.assertEqual({key for key in rows if (WORKFLOWS / key[0]).is_file()}, set(found))
+        for key, job in found.items():
+            row = rows[key]
+            with self.subTest(job=key):
+                label = hosted_label(key[0], key[1], job)
+                self.assertEqual(row['runner'], label)
+                self.assertEqual(row['class'], RUNNER_CLASSES[label])
+                self.assertTrue(row['reason'])
+                # A job that writes, a fixed placement and a slim job never move.
+                if key in WRITE_PERMISSIONS or key in FIXED_PLACEMENTS or key in SLIM_JOBS:
+                    self.assertEqual(row['move'], '—')
+                # A job moves exactly when the runner allowlist routes it.
+                route = runner_routing.load().route(*key)
+                self.assertEqual(row['move'], route.moves_to if route else '—')
+
+    def test_runner_placement_rejects_a_missing_or_unknown_row(self):
+        text = (ROOT / RUNNER_GUIDE).read_text(encoding='utf-8')
+        row = '| `minimum-python.yml` | `minimum-python` |'
+        self.assertIn(row, text)
+        line = next(line for line in text.splitlines() if line.startswith(row))
+        jobs = {(name, job_id) for name, document in workflows().items()
+                for job_id, job in document['jobs'].items() if 'uses' not in job}
+        self.assertEqual({key for key in runner_placement(text)
+                          if (WORKFLOWS / key[0]).is_file()}, jobs)
+        # The comparison of the placement test fails for a missing and an unknown row.
+        without = runner_placement(text.replace(line + '\n', ''))
+        self.assertEqual(jobs - set(without), {('minimum-python.yml', 'minimum-python')})
+        extra = runner_placement(text.replace(line, line + '\n' + line.replace(
+            '`minimum-python`', '`another`')))
+        self.assertEqual(set(extra) - jobs, {('minimum-python.yml', 'another')})
+        with self.assertRaisesRegex(AssertionError, 'twice'):
+            runner_placement(text.replace(line, line + '\n' + line))
+        with self.assertRaisesRegex(AssertionError, 'markers'):
+            runner_placement(text.replace('<!-- END job-placement -->', ''))
+
     def test_only_the_listed_jobs_write(self):
         def writes(permissions):
             if permissions in ('write-all', 'read-all'):
@@ -321,6 +561,37 @@ class WorkflowControlTests(unittest.TestCase):
             with self.subTest(workflow=name):
                 self.assertTrue(document.get('concurrency', {}).get('group'))
                 self.assertIn('cancel-in-progress', document['concurrency'])
+
+    def test_each_workflow_keeps_the_concurrency_rule_of_its_family(self):
+        present = set(workflows())
+        families = [name for names in CONCURRENCY_FAMILIES.values() for name in names]
+        self.assertEqual(len(families), len(set(families)), 'a workflow is in two families')
+        # A new workflow needs a family; a deleted optional one is tolerated.
+        self.assertEqual(present - set(families), set())
+        for family, names in CONCURRENCY_FAMILIES.items():
+            for name in sorted(names & present):
+                with self.subTest(workflow=name, family=family):
+                    self.assertEqual(
+                        concurrency_problems(family, workflows()[name]['concurrency']), [])
+
+    def test_the_concurrency_rule_rejects_a_cancelled_push_or_writer(self):
+        documents = workflows()
+        integrity = dict(documents[REQUIRED_JOB[0]]['concurrency'], **{'cancel-in-progress': True})
+        self.assertIn(f'cancel-in-progress must be {PULL_REQUEST_ONLY}',
+                      concurrency_problems('pull-request-and-evidence', integrity))
+        shared = {'group': 'repository-integrity-${{ github.ref }}',
+                  'cancel-in-progress': PULL_REQUEST_ONLY}
+        self.assertEqual(concurrency_problems('pull-request-and-evidence', shared),
+                         ['the group does not name the pull request',
+                          'a push or manual run does not have a group of its own'])
+        writer = dict(documents['labels-sync.yml']['concurrency'], **{'cancel-in-progress': True})
+        self.assertEqual(concurrency_problems('writer', writer), ['a writer can be cancelled'])
+        self.assertEqual(concurrency_problems('writer', {'group': 'x'}),
+                         ['a writer can be cancelled'])
+        stale = {'group': 'closing-keywords-${{ github.ref }}', 'cancel-in-progress': False}
+        self.assertEqual(concurrency_problems('pull-request', stale),
+                         ['the group does not name the pull request',
+                          'a superseded pull request run is not cancelled'])
 
     def test_integrity_runs_on_pull_requests_and_on_protected_pushes_only(self):
         triggers = workflows()[REQUIRED_JOB[0]]['on']
@@ -388,7 +659,8 @@ class WorkflowControlTests(unittest.TestCase):
     def test_scans_run_off_the_hour(self):
         # A weekly cron names one weekday; a daily one has * there.
         documents = workflows()
-        for name, daily in (('labels-drift.yml', False), ('pr-milestones.yml', True)):
+        for name, daily in (('labels-drift.yml', False), ('pr-milestones.yml', True),
+                            ('issue-triage.yml', True)):
             with self.subTest(workflow=name):
                 crons = [entry['cron'] for entry in documents[name]['on']['schedule']]
                 self.assertEqual(len(crons), 1, crons)
@@ -401,6 +673,23 @@ class WorkflowControlTests(unittest.TestCase):
                     self.assertEqual(weekday, '*', f'{name} must run daily: {crons[0]}')
                 else:
                     self.assertRegex(weekday, r'^[0-6]$', f'{name} must run weekly: {crons[0]}')
+
+    def test_issue_triage_queues_its_runs_and_audits_every_open_issue(self):
+        document = workflows()['issue-triage.yml']
+        # A new event replaces the pending run, never the running one: no started
+        # job is cancelled, and the last run of a burst starts after its last event.
+        self.assertEqual(document['concurrency'],
+                         {'group': 'issue-triage', 'cancel-in-progress': False})
+        self.assertEqual(set(document['on']),
+                         {'issues', 'milestone', 'schedule', 'workflow_dispatch'})
+        # Every trigger runs the same full audit: no option narrows it to some issues.
+        steps = document['jobs']['audit']['steps']
+        audits = [step['run'] for step in steps if step.get('name') == 'Audit open issues']
+        self.assertEqual(len(audits), 1)
+        self.assertEqual(audits[0].split(), [
+            'python', 'tools/check_issues.py', '--repository', '"$GITHUB_REPOSITORY"',
+            '--output', 'test-results/issue-triage.json',
+            '--summary', '"$GITHUB_STEP_SUMMARY"'])
 
     def test_milestone_scan_runs_daily_at_0317_utc(self):
         document = workflows()['pr-milestones.yml']
@@ -489,6 +778,25 @@ class WorkflowControlTests(unittest.TestCase):
                 self.assertIn(same_repository, condition)
                 self.assertNotIn("github.event_name == 'pull_request' ||", condition)
 
+    def test_milestone_workflow_starts_a_job_only_where_it_can_act(self):
+        # A pull request event starts the removal only when its payload shows a
+        # milestone, and the watch only when the pull request opens or reopens;
+        # the scan, the push and a manual run keep both jobs unconditional.
+        document = workflows()['pr-milestones.yml']
+        reconcile = ' '.join(str(document['jobs']['reconcile']['if']).split())
+        self.assertIn("github.repository && github.event.pull_request.milestone != null)",
+                      reconcile)
+        watch = ' '.join(str(document['jobs']['watch']['if']).split())
+        self.assertIn("github.repository && (github.event.action == 'opened' || "
+                      "github.event.action == 'reopened'))", watch)
+        for condition in (reconcile, watch):
+            with self.subTest(condition=condition):
+                self.assertIn("github.ref == format('refs/heads/{0}', "
+                              "github.event.repository.default_branch)", condition)
+                self.assertEqual(condition.count('github.event.pull_request.milestone'),
+                                 condition.count('milestone != null'))
+        self.assertIn("github.event_name == 'schedule'", reconcile)
+
     def test_milestone_workflow_watches_the_scheduled_runs_with_a_read_token(self):
         document = workflows()['pr-milestones.yml']
         self.assertEqual(set(document['jobs']), {'reconcile', 'watch'})
@@ -570,8 +878,17 @@ class WorkflowControlTests(unittest.TestCase):
 
     def test_scorecard_publishes_only_from_the_default_branch_of_a_public_repository(self):
         document = workflows()['scorecard.yml']
-        self.assertNotIn('pull_request', document['on'])
-        self.assertIn('schedule', document['on'])
+        self.assertEqual(set(document['on']),
+                         {'branch_protection_rule', 'push', 'schedule', 'workflow_dispatch'})
+        # A push to any other branch would start a run whose jobs all skip. The
+        # filter names the default branch; codeql_default_branch() in
+        # tools/check_repository.py fails while it names another.
+        self.assertIsInstance(document['on']['push'], dict, 'push needs a branch filter')
+        self.assertEqual(set(document['on']['push']), {'branches'})
+        branches = document['on']['push']['branches']
+        self.assertEqual(len(branches), 1, branches)
+        self.assertNotIn('*', branches[0])
+        self.assertIn('.github/workflows/scorecard.yml', check_repository.DEFAULT_BRANCH_WORKFLOWS)
         # Scheduled events carry no repository in their payload: the weekly
         # run must be exempt from the branch test, and the visibility is read
         # from the API in a job of its own.
@@ -619,17 +936,22 @@ class WorkflowControlTests(unittest.TestCase):
                         ['actions/checkout', 'github/codeql-action/init',
                          'github/codeql-action/analyze']),
             'analyze-pr': ("needs.availability.outputs.enabled == 'true' && "
-                           "github.event_name == 'pull_request'",
+                           "github.event_name == 'pull_request' && "
+                           "needs.availability.outputs.languages != '[]'",
                            ['actions/checkout', 'github/codeql-action/init',
                             'github/codeql-action/analyze', 'actions/upload-artifact']),
         }
+        # Pushes, the schedule and manual runs analyze every language; a pull
+        # request analyzes the languages the chooser lists.
+        self.assertEqual(sorted(jobs['analyze']['strategy']['matrix']['language']),
+                         ['actions', 'javascript-typescript', 'python'])
+        self.assertEqual(jobs['analyze-pr']['strategy']['matrix']['language'],
+                         '${{ fromJSON(needs.availability.outputs.languages) }}')
         for job_id, (condition, sequence) in expected.items():
             with self.subTest(job=job_id):
                 job = jobs[job_id]
                 self.assertEqual(job['needs'], 'availability')
                 self.assertEqual(job['if'], condition)
-                self.assertEqual(sorted(job['strategy']['matrix']['language']),
-                                 ['actions', 'javascript-typescript', 'python'])
                 steps = [step for step in job['steps'] if 'uses' in step]
                 self.assertEqual([step['uses'].split('@')[0] for step in steps], sequence)
                 self.assertEqual(steps[1]['with']['queries'], 'security-extended')
@@ -641,6 +963,60 @@ class WorkflowControlTests(unittest.TestCase):
         artifact = jobs['analyze-pr']['steps'][3]['with']
         self.assertEqual(artifact['path'], pr_analyze['output'])
         self.assertEqual(artifact['if-no-files-found'], 'error')
+
+    def test_code_scanning_chooses_pull_request_languages_from_the_base_commit(self):
+        job = workflows()['codeql.yml']['jobs']['availability']
+        self.assertEqual(job['permissions'], {'contents': 'read', 'pull-requests': 'read'})
+        self.assertEqual(job['outputs']['languages'], '${{ steps.languages.outputs.languages }}')
+        steps = {step.get('name'): step for step in job['steps']}
+        checkout = steps['Check out the language chooser of the base commit']
+        # The base commit's chooser: a pull request cannot change its own choice.
+        self.assertEqual(checkout['with']['ref'], '${{ github.event.pull_request.base.sha }}')
+        self.assertIs(checkout['with']['persist-credentials'], False)
+        self.assertEqual(checkout['with']['sparse-checkout'], 'tools/codeql_languages.py')
+        self.assertEqual(checkout['if'],
+                         "steps.check.outputs.enabled == 'true' && "
+                         "github.event_name == 'pull_request'")
+        choose = steps['Choose the languages']
+        self.assertEqual(choose['if'], "steps.check.outputs.enabled == 'true'")
+        self.assertNotIn('${{', choose['run'])
+        self.assertIn('--summary "$GITHUB_STEP_SUMMARY"', choose['run'])
+
+    @unittest.skipUnless(shutil.which('bash') and shutil.which('jq'), 'needs bash and jq')
+    def test_code_scanning_analyzes_every_language_unless_the_chooser_is_certain(self):
+        run = next(step for step in workflows()['codeql.yml']['jobs']['availability']['steps']
+                   if step.get('name') == 'Choose the languages')['run']
+        every = ['actions', 'javascript-typescript', 'python']
+
+        def chosen(event, stdout='', status=0):
+            """The languages output of the step, with python3 replaced by a stub."""
+            with tempfile.TemporaryDirectory() as folder:
+                stub = Path(folder, 'python3')
+                stub.write_text(f"#!/bin/sh\nprintf '%s' '{stdout}'\nexit {status}\n",
+                                encoding='utf-8')
+                stub.chmod(0o755)
+                output = Path(folder, 'output')
+                environment = {**os.environ, 'PATH': f"{folder}{os.pathsep}{os.environ['PATH']}",
+                               'EVENT_NAME': event, 'GITHUB_OUTPUT': str(output),
+                               'GITHUB_EVENT_PATH': 'event.json', 'GITHUB_REPOSITORY': 'o/n',
+                               'GITHUB_STEP_SUMMARY': str(Path(folder, 'summary'))}
+                subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', run], env=environment,
+                               check=True, capture_output=True, text=True)
+                line, = output.read_text(encoding='utf-8').splitlines()
+                return json.loads(line.removeprefix('languages='))
+        self.assertEqual(chosen('push'), every)
+        self.assertEqual(chosen('schedule', stdout='["python"]'), every)
+        self.assertEqual(chosen('pull_request', stdout='["python"]'), ['python'])
+        self.assertEqual(chosen('pull_request', stdout='["actions", "python"]'),
+                         ['actions', 'python'])
+        self.assertEqual(chosen('pull_request', stdout='[]'), [])
+        # A chooser that fails or is missing, or prints anything but a list of
+        # known languages, analyzes every language.
+        self.assertEqual(chosen('pull_request', stdout='["python"]', status=1), every)
+        self.assertEqual(chosen('pull_request', status=2), every)
+        for stdout in ('', 'python', '["python", "rust"]', '{"python": 1}', '[1]'):
+            with self.subTest(stdout=stdout):
+                self.assertEqual(chosen('pull_request', stdout=stdout), every)
 
     def test_integrity_verifies_the_candidate_before_any_check(self):
         name, job_id = REQUIRED_JOB
@@ -694,6 +1070,46 @@ class WorkflowControlTests(unittest.TestCase):
         self.assertEqual(upload['with']['if-no-files-found'], 'error')
         self.assertLessEqual(int(upload['with']['retention-days']), 30)
         self.assertIn('${{ github.sha }}', upload['with']['name'])
+
+    def test_every_artifact_keeps_its_documented_retention(self):
+        present = set(workflows())
+        uploads = {}
+        for name, document in workflows().items():
+            for job in document['jobs'].values():
+                for step in job.get('steps', []):
+                    if str(step.get('uses', '')).startswith('actions/upload-artifact@'):
+                        prefix = step['with']['name'].split('${{')[0]
+                        uploads[(name, prefix)] = step['with'].get('retention-days')
+        expected = {key: days for key, days in ARTIFACT_RETENTION.items() if key[0] in present}
+        # Every upload sets its retention explicitly, as listed.
+        self.assertEqual(uploads, expected)
+        guide = (ROOT / CI_USAGE_GUIDE).read_text(encoding='utf-8')
+        section = guide.split('## 📦 Caches and artifact retention', 1)[1].split('\n## ', 1)[0]
+        for _, prefix in ARTIFACT_RETENTION:
+            with self.subTest(artifact=prefix):
+                self.assertIn(f'| `{prefix}*` |', section)
+        self.assertEqual(set(ARTIFACT_RETENTION.values()), {30})
+        self.assertIn('Every artifact is kept 30 days.', section)
+
+    def test_no_setup_step_turns_on_a_dependency_cache(self):
+        # The measured saving is under a second
+        # (docs/repo_governance/CI_USAGE.md#-caches-and-artifact-retention).
+        setups = 0
+        for name, document in workflows().items():
+            for job_id, job in document['jobs'].items():
+                for step in job.get('steps', []):
+                    uses = str(step.get('uses', ''))
+                    settings = step.get('with') or {}
+                    with self.subTest(workflow=name, job=job_id, step=step.get('name')):
+                        if uses.startswith('actions/setup-python@'):
+                            setups += 1
+                            self.assertNotIn('cache', settings)
+                        elif uses.startswith('actions/setup-node@'):
+                            setups += 1
+                            self.assertIs(settings.get('package-manager-cache'), False)
+                            self.assertNotIn('cache', settings)
+                        self.assertFalse(uses.startswith('actions/cache'), uses)
+        self.assertGreater(setups, 0)
 
     def test_every_pip_install_is_hash_locked(self):
         installs = 0
@@ -788,7 +1204,9 @@ class WorkflowControlTests(unittest.TestCase):
         self.assertEqual(job['name'], 'Minimum Python (3.11)')
         self.assertNotEqual(job['name'], REQUIRED_CHECK)
         self.assertNotIn('if', job)
-        self.assertNotIn('permissions', job)
+        # The runner allowlist may route it, and a job that may run
+        # self-hosted lists its permissions: the workflow's, no more.
+        self.assertIn(job.get('permissions'), (None, {'contents': 'read'}))
         self.assertEqual(job['timeout-minutes'], 5)
         self.assertEqual(job['steps'][-1]['run'], 'python -m unittest discover -s tests')
         concurrency = document['concurrency']
@@ -1505,6 +1923,187 @@ class TrafficAlertScriptTests(unittest.TestCase):
         self.assertIn('::error::No open milestone due after the collection date 2026-10-14',
                       result.stdout)
         self.assertFalse([call for call in calls if call.startswith('issue')], calls)
+
+
+def run_step(run, environment, stubs, folder):
+    """Run a step's script as GitHub's bash does, with commands replaced by stubs."""
+    bin_folder = Path(folder, 'bin')
+    bin_folder.mkdir()
+    for name, script in stubs.items():
+        stub = bin_folder / name
+        stub.write_text(f'#!/bin/sh\n{script}\n', encoding='utf-8')
+        stub.chmod(0o755)
+    summary, output = Path(folder, 'summary'), Path(folder, 'output')
+    summary.write_text('', encoding='utf-8')
+    output.write_text('', encoding='utf-8')
+    env = {**os.environ, **environment,
+           'PATH': f"{bin_folder}{os.pathsep}{os.environ['PATH']}",
+           'GITHUB_OUTPUT': str(output), 'GITHUB_STEP_SUMMARY': str(summary),
+           'GITHUB_REPOSITORY': 'owner/project'}
+    completed = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail',
+                                '-c', run], env=env, cwd=folder, capture_output=True,
+                               text=True, check=False)
+    return (completed.returncode, output.read_text(encoding='utf-8'),
+            summary.read_text(encoding='utf-8'), completed.stdout)
+
+
+def step_named(workflow, job, name):
+    return next(step for step in workflows()[workflow]['jobs'][job]['steps']
+                if step.get('name') == name)
+
+
+@unittest.skipUnless(shutil.which('bash'), 'needs bash')
+class PrivateProfileTests(unittest.TestCase):
+    """The workflows in a private repository on a plan without GitHub Code
+    Security or Enterprise Cloud: every control that cannot run says so, and
+    nothing leaves GitHub."""
+
+    def test_every_gated_job_writes_not_available_on_its_skip_path(self):
+        for capability, (workflow, job, step, gated) in CAPABILITY_GATES.items():
+            with self.subTest(capability=capability):
+                run = step_named(workflow, job, step)['run']
+                line = next((line for line in run.splitlines()
+                             if f'NOT AVAILABLE: {capability} (' in line
+                             and 'GITHUB_STEP_SUMMARY' in line), None)
+                if line is None:
+                    # A line continued onto the next one.
+                    joined = run.replace('\\\n', ' ')
+                    line = next((line for line in joined.splitlines()
+                                 if f'NOT AVAILABLE: {capability} (' in line
+                                 and 'GITHUB_STEP_SUMMARY' in line), None)
+                self.assertIsNotNone(line, f'{workflow} {step} writes no NOT AVAILABLE line')
+                for gated_job in gated:
+                    condition = str(workflows()[workflow]['jobs'][gated_job].get('if', ''))
+                    self.assertTrue(condition, f'{workflow} {gated_job} is not gated')
+
+    def test_code_scanning_reports_not_available_in_the_private_profile(self):
+        run = step_named(*CAPABILITY_GATES['code scanning'][:3])['run']
+        cases = (('public', '', 'true'), ('private', '', 'false'), ('internal', '', 'false'),
+                 ('private', 'disabled', 'false'), ('private', 'enabled', 'true'))
+        for visibility, opt_in, enabled in cases:
+            with self.subTest(visibility=visibility, opt_in=opt_in), \
+                    tempfile.TemporaryDirectory() as folder:
+                status, output, summary, _ = run_step(
+                    run, {'CODE_SCANNING': opt_in, 'GH_TOKEN': 'x'},
+                    {'gh': f'echo {visibility}'}, folder)
+                self.assertEqual(status, 0)
+                self.assertEqual(output, f'enabled={enabled}\n')
+                if enabled == 'true':
+                    self.assertEqual(summary, '')
+                else:
+                    self.assertEqual(summary, f'NOT AVAILABLE: code scanning (the repository is '
+                                              f'{visibility} and CODE_SCANNING is not '
+                                              f'"enabled"); no analysis ran.\n')
+                self.assertNotIn('pass', summary.lower())
+        # A visibility that cannot be read fails the job: no analysis is
+        # skipped quietly.
+        with tempfile.TemporaryDirectory() as folder:
+            status, output, summary, _ = run_step(run, {'CODE_SCANNING': ''},
+                                                  {'gh': 'exit 1'}, folder)
+            self.assertNotEqual(status, 0)
+            self.assertEqual((output, summary), ('', ''))
+
+    def test_scorecard_reports_not_available_in_the_private_profile(self):
+        run = step_named(*CAPABILITY_GATES['OpenSSF Scorecard'][:3])['run']
+        for visibility, public in (('public', 'true'), ('private', 'false'),
+                                   ('internal', 'false')):
+            with self.subTest(visibility=visibility), tempfile.TemporaryDirectory() as folder:
+                status, output, summary, _ = run_step(run, {'GH_TOKEN': 'x'},
+                                                      {'gh': f'echo {visibility}'}, folder)
+                self.assertEqual((status, output), (0, f'public={public}\n'))
+                self.assertEqual(summary, '' if public == 'true' else
+                                 f'NOT AVAILABLE: OpenSSF Scorecard (the repository is '
+                                 f'{visibility}, and Scorecard publishes its results); no '
+                                 'analysis ran.\n')
+        with tempfile.TemporaryDirectory() as folder:
+            status, output, summary, _ = run_step(run, {}, {'gh': 'exit 1'}, folder)
+            self.assertNotEqual(status, 0)
+            self.assertEqual((output, summary), ('', ''))
+
+    def test_an_unattested_release_says_so_in_its_notes_and_summary(self):
+        run = step_named(*CAPABILITY_GATES['build provenance attestation'][:3])['run']
+        for attested in ('success', 'skipped'):
+            with self.subTest(attested=attested), tempfile.TemporaryDirectory() as folder:
+                Path(folder, 'dist').mkdir()
+                Path(folder, 'dist', 'project-1.2.0-source.tar.gz').write_bytes(b'bundle')
+                status, _, summary, stdout = run_step(
+                    run, {'GH_TOKEN': 'x', 'TAG': 'v1.2.0', 'ATTESTED': attested},
+                    {'git': 'exit 0', 'python': 'echo "v1.2.0 - Release"',
+                     'gh': 'echo "gh $*"; cat notes.md'}, folder)
+                self.assertEqual(status, 0)
+                self.assertIn('gh release create v1.2.0 --draft', stdout)
+                if attested == 'success':
+                    self.assertEqual(summary, '')
+                    self.assertNotIn('no build provenance attestation', stdout)
+                else:
+                    self.assertEqual(summary, 'NOT AVAILABLE: build provenance attestation '
+                                              '(this private repository does not enable '
+                                              'RELEASE_ATTESTATIONS); the bundle is not '
+                                              'attested.\n')
+                    self.assertIn('The source bundle has no build provenance attestation: '
+                                  'this private repository does not enable '
+                                  'RELEASE_ATTESTATIONS.', stdout)
+
+    def test_the_draft_is_attested_wherever_the_repository_is_public(self):
+        jobs = workflows()['release.yml']['jobs']
+        self.assertEqual(jobs['attest']['if'],
+                         "github.event_name == 'push' && (github.event.repository.private == "
+                         "false || vars.RELEASE_ATTESTATIONS == 'enabled')")
+        self.assertIn("needs.attest.result == 'success' || needs.attest.result == 'skipped'",
+                      jobs['draft']['if'])
+
+    def test_every_action_is_classified_by_where_it_sends_data(self):
+        for name, document in workflows().items():
+            for job_id, job in document['jobs'].items():
+                for step in job.get('steps', []):
+                    uses = step.get('uses')
+                    if not uses or uses.startswith('./'):
+                        continue
+                    action = uses.split('@', 1)[0]
+                    with self.subTest(workflow=name, job=job_id, action=action):
+                        self.assertIn(action, ACTION_DESTINATIONS)
+                        if ACTION_DESTINATIONS[action] == PUBLIC_ONLY:
+                            self.assertIn("needs.visibility.outputs.public == 'true'",
+                                          str(job.get('if', '')))
+
+    def test_no_step_sends_repository_content_outside_github(self):
+        seen = set()
+        for name, document in workflows().items():
+            for job_id, job in document['jobs'].items():
+                for step in job.get('steps', []):
+                    run = step.get('run')
+                    if not run:
+                        continue
+                    code = '\n'.join(line for line in run.splitlines()
+                                     if not line.strip().startswith('#'))
+                    key = (name, job_id, step.get('name'))
+                    with self.subTest(step=key):
+                        hosts = set(re.findall(r'https?://([A-Za-z0-9.-]+)', code))
+                        self.assertLessEqual(hosts, GITHUB_HOSTS)
+                        self.assertIsNone(UPLOAD_OPTIONS.search(code) if re.search(
+                            r'\b(?:curl|wget)\b', code) else None)
+                        if NETWORK_COMMANDS.search(code):
+                            self.assertIn(key, OUTBOUND_STEPS)
+                            seen.add(key)
+        # No stale entry: each listed step of a workflow that exists (the
+        # traffic collection is optional) still reaches the network.
+        present = set(workflows())
+        self.assertEqual({key for key in OUTBOUND_STEPS if key[0] in present} - seen, set())
+
+    def test_the_outbound_rule_rejects_an_upload_and_an_unknown_action(self):
+        upload = 'curl --silent -T report.json https://reports.example.net/upload'
+        self.assertTrue(NETWORK_COMMANDS.search(upload))
+        self.assertTrue(UPLOAD_OPTIONS.search(upload))
+        self.assertNotIn('reports.example.net', GITHUB_HOSTS)
+        for text in ('curl -d @report.json "$URL"', 'curl --data-binary @x "$URL"',
+                     'curl -F file=@x "$URL"', 'curl -X POST "$URL"', 'wget --post-file=x u'):
+            with self.subTest(text=text):
+                self.assertTrue(UPLOAD_OPTIONS.search(text))
+        for text in ('curl --silent --fail-with-body --output "$RAW/x.json" "$API"',
+                     'curl -sSfL -o actionlint.tar.gz "$url"'):
+            with self.subTest(text=text):
+                self.assertIsNone(UPLOAD_OPTIONS.search(text))
+        self.assertNotIn('example/upload-report', ACTION_DESTINATIONS)
 
 
 if __name__ == '__main__':

@@ -274,7 +274,8 @@ def origin_has_branch(root: Path, branch: str) -> bool:
 # The workflows that must run on the default branch, as their branch filters read.
 DEFAULT_BRANCH_WORKFLOWS = (".github/workflows/codeql.yml",
                             ".github/workflows/minimum-python.yml",
-                            ".github/workflows/repository-integrity.yml")
+                            ".github/workflows/repository-integrity.yml",
+                            ".github/workflows/scorecard.yml")
 # The events whose branch filters select the branch: the pushed one, or the
 # base of a pull request.
 BRANCH_EVENTS = ("push", "pull_request", "pull_request_target")
@@ -364,7 +365,7 @@ def runs_on_branch(event: str, config: Any, branch: str | None) -> bool:
 
 
 def codeql_default_branch(context: Context) -> list[Finding]:
-    """CodeQL, Minimum Python and Repository integrity run on the default branch, and every workflow's branch filters are well formed.
+    """CodeQL, Minimum Python, Repository integrity and Scorecard run on the default branch, and every workflow's branch filters are well formed.
 
     Each branch filter of push, pull_request and pull_request_target is read as
     GitHub reads it: patterns, ! negations in order, branches-ignore, and a push
@@ -456,7 +457,7 @@ def checks(context: Context) -> list[Check]:
         (importlib.util.find_spec("yaml"), "PyYAML is not installed (.github/requirements.txt)"),
     ) if not found) or None
     listed: list[Check] = [
-        Check("tests", [python, "-m", "unittest", "discover", "-s", "tests", "-v"]),
+        Check("tests", [python, "tools/run_tests.py"]),
         Check("ruff", ruff, missing=ruff_missing),
         Check("mypy", mypy, missing=mypy_missing),
         Check("actionlint", actionlint, missing=actionlint_missing, probe=actionlint_probe),

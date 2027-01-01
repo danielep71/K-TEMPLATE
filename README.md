@@ -141,6 +141,8 @@ GitHub copies files from a template, not its settings. In order:
 
 The [settings reference](docs/repo_governance/SETTINGS.md) and its
 [JSON configuration](docs/setup/repository-settings.json) describe the baseline.
+A repository created from the template can later be made private with the
+[migration playbook](docs/repo_governance/PRIVATE_MIGRATION.md).
 <!-- template-only:replacement
 ## 📍 Find your way
 
@@ -185,8 +187,8 @@ flowchart LR
 | --- | --- |
 | **Repository integrity** | The required check: Python, VBA, workflow, link, changelog, test-case and governance checks, with the unit tests |
 | **Minimum Python** | The unit tests on the minimum supported Python |
-| **CodeQL** | Code scanning of the Python, JavaScript and workflow code |
-| **OpenSSF Scorecard** | The supply-chain posture of the default branch; a run on any other branch skips the analysis |
+| **CodeQL** | Code scanning of the Python, JavaScript and workflow code; a pull request is analyzed for the languages it changes |
+| **OpenSSF Scorecard** | The supply-chain posture of the default branch; it runs on pushes to that branch only, and a manual run on any other branch skips the analysis |
 | **Link check** | External links |
 | **Sync issue labels** · **Detect issue-label drift** | The live labels against `.github/labels.json`, never deleting one in use |
 | **Detect settings drift** | The live rulesets and the other settings a read-only token can read against `docs/setup/repository-settings.json`; the rest is listed as not checked |
@@ -203,7 +205,7 @@ Each workflow runs on the events of its `on:` block:
 | --- | --- |
 | [**Closing keywords**](.github/workflows/closing-keywords.yml) | Pull requests (opened, synchronize, reopened, edited) |
 | [**CodeQL**](.github/workflows/codeql.yml) | Pushes to `main`; pull requests into `main`, `release/**` unless they change only `**/*.md`, `docs/**`; weekly on Wednesday at 04:29 UTC; manual runs |
-| [**Issue triage**](.github/workflows/issue-triage.yml) | Issue events (opened, edited, reopened, closed, labeled, unlabeled, assigned, unassigned, milestoned, demilestoned); milestone events (edited, closed, opened, deleted); manual runs |
+| [**Issue triage**](.github/workflows/issue-triage.yml) | Issue events (opened, edited, reopened, closed, labeled, unlabeled, assigned, unassigned, milestoned, demilestoned); milestone events (edited, closed, opened, deleted); daily at 02:37 UTC; manual runs |
 | [**Detect issue-label drift**](.github/workflows/labels-drift.yml) | Weekly on Tuesday at 05:23 UTC; manual runs |
 | [**Sync issue labels**](.github/workflows/labels-sync.yml) | Pushes that change `.github/labels.json`, `.github/scripts/labels-sync.mjs`, `.github/workflows/labels-sync.yml`; manual runs |
 | [**Link check**](.github/workflows/link-check.yml) | Weekly on Monday at 06:43 UTC; manual runs |
@@ -211,7 +213,7 @@ Each workflow runs on the events of its `on:` block:
 | [**Keep milestones issue-only**](.github/workflows/pr-milestones.yml) | Pushes that change `.github/workflows/pr-milestones.yml`; pull requests (opened, reopened, edited, milestoned); daily at 03:17 UTC; manual runs |
 | [**Release**](.github/workflows/release.yml) | Pushes of the tags `v*.*.*`; manual runs |
 | [**Repository integrity**](.github/workflows/repository-integrity.yml) | Every pull request; pushes to `main`, `release/**`; manual runs |
-| [**OpenSSF Scorecard**](.github/workflows/scorecard.yml) | Branch protection rule changes; every push; weekly on Thursday at 05:41 UTC; manual runs |
+| [**OpenSSF Scorecard**](.github/workflows/scorecard.yml) | Branch protection rule changes; pushes to `main`; weekly on Thursday at 05:41 UTC; manual runs |
 | [**Detect settings drift**](.github/workflows/settings-drift.yml) | Daily at 04:41 UTC; manual runs |
 | [**Traffic history**](.github/workflows/traffic-history.yml) | Daily at 06:17 UTC; manual runs |
 <!-- END generated: workflow-triggers -->
@@ -250,6 +252,7 @@ The full layout and its rules are in
 | [`docs/VBA_HOUSE_STYLE.md`](docs/VBA_HOUSE_STYLE.md) | VBA naming, contracts, errors, cleanup and static checks |
 | [`docs/repo_governance/`](docs/repo_governance/README.md) | Settings, issue labels, pull requests, traffic, distribution |
 | [`docs/setup/REPOSITORY_SETUP.md`](docs/setup/REPOSITORY_SETUP.md) | Setting up a new repository and what to keep, adapt or remove |
+| [`docs/setup/SELF_HOSTED_RUNNERS.md`](docs/setup/SELF_HOSTED_RUNNERS.md) | Building, maintaining and recovering self-hosted runners on a Windows computer |
 | [`RELEASING.md`](RELEASING.md) | How a version is prepared, certified and published, and the current status |
 | [`docs/release/`](docs/release/CLOSEOUT.md) | The milestone [closeout](docs/release/CLOSEOUT.md) and the [release certification](docs/release/RELEASE_CERTIFICATION.md) records, and the [maintenance audit](docs/release/MAINTENANCE_AUDIT.md) done before each release |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Workflow, checks, rules of evidence and pull requests |
