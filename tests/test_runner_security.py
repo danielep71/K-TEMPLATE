@@ -19,7 +19,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 
-from test_workflow_controls import WORKFLOWS, load_text, workflows  # noqa: E402
+from test_workflow_controls import WORKFLOWS, concurrency_problems, load_text, workflows  # noqa: E402
+
+sys.path.insert(0, str(ROOT / 'tools'))
+
+import runner_routing  # noqa: E402
 
 try:
     import yaml
@@ -345,6 +349,30 @@ def compliant():
     return load_text(COMPLIANT)
 
 
+EXCEL_REFERENCE = re.compile(r'<!-- BEGIN excel-reference-workflow -->\n```yaml\n(.*?)```\n'
+                             r'<!-- END excel-reference-workflow -->', re.S)
+
+
+def excel_reference_workflow(text=None):
+    """The reference Excel workflow of the guide, with each <pin> replaced by the pin
+    the repository's workflows use for that action."""
+    if text is None:
+        text = (ROOT / GUIDE).read_text(encoding='utf-8')
+    block = EXCEL_REFERENCE.search(text)
+    assert block, 'the reference Excel workflow has lost its markers'
+    pins: dict[str, str] = {}
+    for path in sorted(WORKFLOWS.glob('*.yml')):
+        for action, pin in re.findall(r'uses:\s*([\w.-]+/[\w.-]+)@([0-9a-f]{40})\b',
+                                      path.read_text(encoding='utf-8')):
+            pins.setdefault(action, pin)
+
+    def pinned(match):
+        assert match[1] in pins, f'no workflow pins {match[1]}'
+        return f'{match[1]}@{pins[match[1]]}'
+
+    return load_text(re.sub(r'([\w.-]+/[\w.-]+)@<pin>', pinned, block[1]))
+
+
 @unittest.skipIf(yaml is None and not os.environ.get('GITHUB_ACTIONS'),
                  'PyYAML is not installed; see .github/requirements.txt')
 class SelfHostedSecurityTests(unittest.TestCase):
@@ -641,6 +669,62 @@ class SelfHostedSecurityTests(unittest.TestCase):
                         # back to one when no profile moves the job.
                         self.assertTrue(not may_run_self_hosted(job['runs-on'])
                                         or gated_route(job['runs-on']))
+
+    def test_the_excel_reference_workflow_of_the_guide_meets_the_rules(self):
+        document = excel_reference_workflow()
+        self.assertEqual(security_problems({'excel-run.yml': document}, protected_branches(),
+                                           {}), [])
+        self.assertEqual(set(triggers(document)), {'workflow_dispatch'})
+        self.assertEqual(document['permissions'], {})
+        self.assertEqual(concurrency_problems('writer', document['concurrency']), [])
+        (job,) = document['jobs'].values()
+        allowlist = runner_routing.load()
+        self.assertEqual(job['runs-on'], list(allowlist.classes['C']))
+        self.assertEqual(job['permissions'], {'contents': 'read'})
+        self.assertIsInstance(job['timeout-minutes'], int)
+        steps = job['steps']
+        self.assertTrue(steps[0]['uses'].startswith('actions/checkout@'))
+        self.assertIs(steps[0]['with']['persist-credentials'], False)
+        self.assertNotIn('clean', steps[0]['with'])
+        run = next(index for index, step in enumerate(steps)
+                   if '--unattended' in str(step.get('run')))
+        self.assertIn('--lock "', steps[run]['run'])
+        self.assertIn('--macro-timeout', steps[run]['run'])
+        self.assertNotIn('if', steps[run])
+        check = next(index for index, step in enumerate(steps)
+                     if '--check-cleanup' in str(step.get('run')))
+        self.assertLess(run, check)
+        for step in steps[check:]:
+            self.assertEqual(step.get('if'), '${{ always() }}')
+        self.assertNotIn('upload-artifact', json.dumps(document))
+        # Off unless a profile that uses self-hosted runners is set.
+        for profile, runs in ((None, False), ('', False), ('GITHUB_HOSTED', False),
+                              ('unknown', False), ('HYBRID', True), ('hybrid', True),
+                              ('SELF_HOSTED_PREFERRED', True)):
+            with self.subTest(profile=profile):
+                context = runner_routing.event_context(allowlist.variable, profile,
+                                                       'workflow_dispatch')
+                self.assertIs(bool(runner_routing.evaluate(job['if'], context)), runs)
+
+    def test_the_excel_reference_workflow_is_checked_as_written(self):
+        guide = (ROOT / GUIDE).read_text(encoding='utf-8')
+        block = EXCEL_REFERENCE.search(guide)
+        assert block
+        start = block.start()
+        for old, new in (('persist-credentials: false', 'persist-credentials: true'),
+                         ('contents: read', 'contents: write'),
+                         ('  workflow_dispatch:\n', '  workflow_dispatch:\n  pull_request:\n')):
+            with self.subTest(change=old):
+                self.assertIn(old, block[1])
+                changed = excel_reference_workflow(guide[:start] +
+                                                   guide[start:].replace(old, new, 1))
+                self.assertTrue(security_problems({'excel-run.yml': changed},
+                                                  protected_branches(), {}))
+        with self.assertRaises(AssertionError):
+            excel_reference_workflow(guide.replace('actions/checkout@<pin>',
+                                                   'actions/unknown-action@<pin>'))
+        with self.assertRaises(AssertionError):
+            excel_reference_workflow(guide.replace('<!-- END excel-reference-workflow -->', ''))
 
     def test_the_protected_branches_are_those_of_repository_integrity(self):
         branches = protected_branches()

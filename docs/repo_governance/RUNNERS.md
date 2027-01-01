@@ -5,9 +5,10 @@ created from the template needs no machine of its own. This guide is the
 architecture for moving selected work to self-hosted runners later: the
 classes of runner, the execution profiles that choose between them, the jobs
 that may never move, the place of every job today, and the security rules
-every self-hosted job must meet. The security rules are tested; the routing
-mechanism and the availability rules are separate changes, and until they
-exist the only profile is `GITHUB_HOSTED`.
+every self-hosted job must meet, the routing that applies a profile, what
+happens when a runner is unavailable, and the rules for Excel work. The
+[deployment guide](../setup/SELF_HOSTED_RUNNERS.md) explains how to build
+and maintain the runners themselves on a Windows computer.
 
 ## 🧱 Runner classes
 
@@ -150,7 +151,8 @@ from the workflow.
 <!-- END job-placement -->
 
 A repository that adds a job that needs Excel places it on class C, with a
-row here, and keeps it off pull requests from forks and bots.
+row here, keeps it off pull requests from forks and bots, and follows
+[Excel on a self-hosted runner](#excel-on-a-self-hosted-runner).
 
 ## 🔒 Self-hosted security
 
@@ -274,11 +276,85 @@ is empty until the project records one.
 | --- | --- |
 | A person with write access pushes harmful code to a branch and runs it through a pull request or a dispatch. | Write access is given only to people I trust; the runner's account has no administrator rights and no access to personal data; a class B runner is ephemeral. |
 | A pinned action or a hash-locked package is compromised upstream. | Actions are pinned to commit SHAs and packages are installed from hashes, so a change reaches the runner only through a reviewed update; the runner's account limits the damage. |
-| A non-ephemeral runner keeps files or processes between jobs. | Clean checkouts, a temporary folder removed in an `always()` step, and, for Excel, only processes the job started are ended. |
+| A non-ephemeral runner keeps files or processes between jobs. | Clean checkouts, a temporary folder removed in an `always()` step, and, for Excel, only processes the job started are ended, and a leftover Excel is reported to the next job ([Excel on a self-hosted runner](#excel-on-a-self-hosted-runner)). |
 | The job token is read from the runner's memory or disk. | It is read-only, expires when the job ends, and is not kept in the workspace. |
 | Evidence with the computer name or local paths is published. | It stays off public artifacts, and the [distribution review](DISTRIBUTION.md) checks what is published. |
 | A self-hosted runner is registered with a label that names a GitHub-hosted image, and a job meant for that image reaches it unchecked. | The host isolation rules forbid such labels; the runners and their labels are reviewed when one is registered. |
 | The test misses a workflow form it does not know. | Any `runs-on` expression is checked as self-hosted, unknown events and contexts fail, and workflow changes are reviewed as code. |
+
+<a id="excel-on-a-self-hosted-runner"></a>
+
+## 📊 Excel on a self-hosted runner
+
+A class C job drives Excel on a Windows computer I also use. An unattended
+Excel can hang on a dialog, collide with another Excel job, or, while it
+cleans up, end an Excel that someone opened by hand. A class C job therefore
+runs Excel only through `tools/devbuild/excel_run.py --unattended --lock
+<file>`, under these rules. The *Check on the computer* column is what a
+person verifies when a runner is set up, because no test can see it.
+
+| Rule | How it holds | Check on the computer |
+| --- | --- | --- |
+| A Windows session of its own | The runner runs as a dedicated local account, signed in to its own interactive session: Excel automation needs a desktop, and a service has none. Excel never runs in my own session. | The runner starts at sign-in of its own account, not as a service and never under my account; Task Manager > Users shows that account with its own session. |
+| One Excel job at a time on the computer | `--lock` takes an operating-system lock on a file before Excel starts, and holds it until the command ends. The system releases it when the process ends, also after a cancelled or crashed job, so no lock is ever taken over by guesswork. The command waits up to `--lock-timeout` seconds (1800 by default), inside the job's `timeout-minutes`; the time the job waited in the queue does not count. | Every Excel job of every repository on the computer names the same lock file, and the runner's account can create it. The reference workflow below uses `%ProgramData%\k-ci\excel.lock`. |
+| A workbook folder of the job's own | The command builds the workbook under `test-results\build\` of the job's own checkout, which `clean: true` resets, and writes its evidence under `test-results\`. It opens the workbook read-only in an Excel instance of its own, and never saves it. With the lock, no other Excel job opens it. | The runner's work folder is not a folder with my workbooks, and the runner's account cannot read my folders. |
+| Only the job's own Excel is ended | The command records the process id and start time of the Excel instance it starts. Its cleanup and its watchdog end a process only while both match, so an Excel with another start time, even under the same id, is left alone. It never ends an `EXCEL.EXE` by name: it counts the Excel processes it did not start and reports them (`excel-others:`). | None: after a run, any Excel opened by hand is still open. |
+| A watchdog for dialogs and hangs | `--macro-timeout` limits each entry point and `--timeout` the whole run. Past either, the command records which visible dialog the instance showed, ends that instance only, and records why. The run then ends `EXECUTION_TIMEOUT`. `DisplayAlerts` is off in that instance. | Excel's first-run dialogs (activation, privacy, what is new) are closed once, by opening Excel by hand as the runner's account. Otherwise they stop every run. |
+| Macros run without a person | Nobody can click **Enable Content**. `--unattended` waits only 10 seconds for the macros, then fails and says why. It changes no Excel setting. | The runner's work folder and its subfolders are an Excel trusted location of the runner's account, and of no other account. Where a policy forbids trusted locations, Excel work cannot run unattended: record the run by hand ([INSTALLATION.md](../../INSTALLATION.md#-recording-an-excel-run)). |
+| Two outcomes, reported apart | The run step ends with the test result. The command writes the cleanup result to `<evidence folder>-cleanup.txt`, and a step that runs `always()`, `excel_run.py --check-cleanup`, fails when the job's Excel may still be running, even when the tests passed. | None. |
+| Recovery after a failed or cancelled job | A job that could not end its Excel, or ended without releasing the lock, leaves that in the lock's owner record (`<lock>.owner.json`), with the Excel's process id and start time. The next job reports it and whether that Excel still runs, and ends nothing. | When a run reports a leftover Excel, sign in to the runner's session and close that Excel by hand. |
+| Excel's state is not carried over | Each job starts its own Excel instance and quits it. Settings of the instance, such as `DisplayAlerts`, end with it. The example suite restores the calculation mode and screen updating that it changes, and the command writes no Excel option. A project macro that changes a setting Excel keeps between sessions restores it. | None. |
+
+### Reference workflow
+
+A repository that adds Excel work can start from this workflow. As written,
+it runs only when I start it by hand, and only in a profile that uses
+self-hosted runners. `tests/test_runner_security.py` checks it against the
+rules above, with `<pin>` replaced by the pin of the same action in the
+repository's workflows. Use that pin when you copy it.
+
+<!-- BEGIN excel-reference-workflow -->
+```yaml
+name: Excel run
+on:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: excel-run-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  excel-run:
+    name: Excel run
+    # Off unless the profile uses self-hosted runners.
+    if: ${{ contains(fromJSON('["HYBRID","SELF_HOSTED_PREFERRED"]'), vars.CI_RUNNER_PROFILE) }}
+    runs-on: [self-hosted, windows, x64, excel]
+    permissions:
+      contents: read
+    timeout-minutes: 90
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@<pin>
+        with:
+          persist-credentials: false
+      - name: Run the certification in Excel
+        shell: powershell
+        run: >-
+          python tools/devbuild/excel_run.py --unattended
+          --lock "$env:ProgramData\k-ci\excel.lock" --lock-timeout 1800
+          --macro-timeout 300 --timeout 900 --operator "self-hosted runner"
+      - name: Check the Excel cleanup
+        if: ${{ always() }}
+        shell: powershell
+        run: python tools/devbuild/excel_run.py --check-cleanup
+      - name: Remove the job's files
+        if: ${{ always() }}
+        shell: powershell
+        run: if (Test-Path test-results) { Remove-Item -Recurse -Force test-results }
+```
+<!-- END excel-reference-workflow -->
+
+It uploads no artifact: `host.txt` names the runner's Excel and Windows,
+which stay off a public repository. The run's log holds the report.
 
 <a id="availability-and-recovery"></a>
 
@@ -416,7 +492,7 @@ changing a rule that depends on it.
 | An ephemeral or just-in-time runner takes one job and is then removed. | [Self-hosted runners reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners) |
 | Self-hosted minutes are free and do not reduce the included usage; GitHub-hosted minutes are rounded up per job. | [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [Runner pricing](https://docs.github.com/en/billing/reference/actions-runner-pricing) |
 | `ubuntu-slim` is an unprivileged container with 1 CPU and a 15-minute job timeout, in public and private repositories. | [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) |
-| Listing a repository's self-hosted runners needs the administration permission; the job token has no such permission. Read on 2026-12-30. | [Self-hosted runners REST API](https://docs.github.com/en/rest/actions/self-hosted-runners), [Job token permissions](https://docs.github.com/en/actions/reference/authentication/workflow-syntax-for-github-actions#permissions) |
+| Listing a repository's self-hosted runners needs the administration permission; the job token has no such permission. Read on 2026-12-30. | [Self-hosted runners REST API](https://docs.github.com/en/rest/actions/self-hosted-runners), [Job token permissions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions) |
 
 ## 🆕 In a new repository
 
